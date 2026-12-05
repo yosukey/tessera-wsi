@@ -249,6 +249,20 @@ sudo rm /etc/wsi/admin-initial-password.txt
 This bootstraps a single `admin` user. Additional `manager` / `instructor`
 accounts can be created later from the **Account** page (`/admin/account`).
 
+### Settings, updates and maintenance: `tesseractl`
+
+`install.sh` also installs `tesseractl`, an interactive tool for everything
+after the install. It changes server settings (with checks, a backup of
+`/etc/wsi/wsi.env`, and only the restarts each change needs), shows service
+health and setting problems, installs updates, and clears the tile cache:
+
+```bash
+sudo tesseractl
+```
+
+See [`docs/tesseractl.md`](./docs/tesseractl.md). Editing
+`/etc/wsi/wsi.env` by hand, as described in this document, keeps working.
+
 ### Optional: operational tools
 
 A separate script, `infra/install-ops-tools.sh`, adds a set of

@@ -1244,6 +1244,7 @@ OpenSlide calls are blocking I/O, so latency grows as concurrent users increase.
 | `infra/systemd/wsi-calc.sh` | Worker-count and per-worker DZI byte-cache arithmetic, shared by `start-wsi-app.sh` and `infra/set-workers.sh` (tested by `infra/tests/test_wsi_calc.sh`) |
 | `infra/systemd/wsi-restart.{path,service}` | Restarts `wsi-app` when the app drops `/run/wsi/restart.trigger` (restore / reset apply), stopping and restarting `wsi-sync` around a restore |
 | `infra/set-workers.sh` / `infra/set-cache-size.sh` / `infra/nginx-cache.sh` | Operator tools: worker count, `DZI_CACHE_SIZE`, nginx tile-cache stats / clear / `max_size` (with the matching `keys_zone`) |
+| `infra/tesseractl.sh` + `infra/lib/tesseractl/` | `sudo tesseractl`: interactive settings (every `wsi.env` key, catalogued in `schema.json` by group and tier), status checks, update and maintenance; applies changes with a `wsi.env` backup, an atomic write and only the restarts they need, rolling back on a failed health check (see [`tesseractl.md`](./tesseractl.md)) |
 | `infra/systemd/wsi-cache-stat.{service,timer,sh}` | Per-minute nginx tile-cache size sampler for the admin dashboard |
 | `infra/systemd/wsi-avahi-reload.{path,service}` | Reloads avahi-daemon when the WSI mDNS service file changes |
 | `infra/wsi.env.example` | Environment variable sample |

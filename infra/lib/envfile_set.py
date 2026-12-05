@@ -2,7 +2,9 @@
 """Set one ``KEY=value`` in an env file (``/etc/wsi/wsi.env``), atomically.
 
 The env-file rewrite shared by infra/set-workers.sh and
-infra/set-cache-size.sh (run it with ``python3 -I`` like they do)::
+infra/set-cache-size.sh (run it with ``python3 -I`` like they do), and
+imported by tesseractl, which also uses ``unset`` and ``apply_changes``
+below to write several keys in one atomic replace::
 
     envfile_set.py ENV_FILE KEY VALUE --tool NAME --heading TEXT
                    [--comment-out OTHER_KEY]
@@ -77,6 +79,48 @@ def rewrite(lines: list[str], key: str, value: str, tool: str, heading: str,
         out.append(f"\n# {heading}\n")
         out.append(f"{key}={value}\n")
     return out
+
+
+def unset(lines: list[str], key: str, tool: str) -> list[str]:
+    """Comment out every live assignment of ``key`` (``KEY=v`` -> ``#KEY=v``),
+    so the service falls back to its built-in default.
+
+    The commented line keeps its value, which makes it the single-token
+    example ``matches_key`` recognises: a later ``rewrite`` of the same key
+    turns it back into a live line in place, instead of appending a second
+    one. A key with no live assignment is left as it is."""
+    out: list[str] = []
+    for line in lines:
+        stripped = line.lstrip()
+        if not stripped.startswith("#") and matches_key(stripped, key, tool):
+            indent = line[: len(line) - len(stripped)]
+            out.append(f"{indent}#{stripped}" if stripped.endswith("\n")
+                       else f"{indent}#{stripped}\n")
+            continue
+        out.append(line)
+    return out
+
+
+def apply_changes(lines: list[str], changes: list[tuple[str, str | None]],
+                  tool: str, heading: str) -> list[str]:
+    """Apply several changes to one file's lines, in order: ``(KEY, VALUE)``
+    sets KEY as ``rewrite`` does, ``(KEY, None)`` unsets it. The caller writes
+    the result once with ``write_atomic``, so a set of changes lands in the
+    file together or not at all (tesseractl's "review & apply"). Keys the file
+    does not have yet are appended together under one ``heading``."""
+    new: list[str] = []
+    for key, value in changes:
+        if value is None:
+            lines = unset(lines, key, tool)
+        elif any(matches_key(line.lstrip(), key, tool) for line in lines):
+            lines = rewrite(lines, key, value, tool, heading, None)
+        else:
+            new = [n for n in new if not n.startswith(f"{key}=")] + [f"{key}={value}\n"]
+    if new:
+        if lines and not lines[-1].endswith("\n"):
+            lines = [*lines, "\n"]
+        lines = [*lines, f"\n# {heading}\n", *new]
+    return lines
 
 
 def write_atomic(env_file: str, lines: list[str], keep_owner: bool = True) -> None:

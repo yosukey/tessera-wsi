@@ -4,6 +4,14 @@
 #   - clear cache contents on disk and restart nginx
 #   - update max_size in the nginx site config and reload nginx
 #
+# Without arguments it shows the statistics and asks what to do. tesseractl
+# (Settings > Tile cache, Maintenance) runs the same actions without the
+# questions, so the keys_zone scaling, the nginx -t roll-back and the
+# persisted size stay in this one script:
+#   nginx-cache.sh --status              statistics only
+#   nginx-cache.sh --set-max-size 200g   change max_size, no confirmation
+#   nginx-cache.sh --clear --yes         clear the cache, no confirmation
+#
 # Must be run as root (or with sudo) to delete cache files and to write
 # /etc/nginx/sites-available/wsi, from your clone (~/wsi): it refuses to run
 # from the deployed copy under /opt/wsi.
@@ -216,9 +224,11 @@ clear_cache() {
     echo
     printf '  Current size : %s (%s files)\n' "$(bold "${before:-0}")" "$(bold "$files")"
     echo
-    local confirm
-    confirm=$(ask "Type 'yes' to confirm:")
-    [[ "$confirm" == "yes" ]] || { echo "Cancelled."; return 0; }
+    if [[ "$ASSUME_YES" != 1 ]]; then
+        local confirm
+        confirm=$(ask "Type 'yes' to confirm:")
+        [[ "$confirm" == "yes" ]] || { echo "Cancelled."; return 0; }
+    fi
 
     # -mindepth 1 keeps the cache directory itself.
     find "$CACHE_DIR" -mindepth 1 -delete
@@ -250,27 +260,34 @@ clear_cache() {
     fi
 }
 
+# change_max_size [NEW] : with NEW (--set-max-size), no questions are asked.
 change_max_size() {
-    local cur
+    local cur given="${1:-}"
     cur=$(get_setting "$LIVE_CONF" max_size || true)
     [[ -z "$cur" ]] && cur="(unknown)"
 
     echo
     echo "  Current max_size in $LIVE_CONF : $(bold "$cur")"
     echo
-    echo "Enter new max_size with an optional unit suffix:"
-    echo "  k/K = KB    m/M = MB    g/G = GB    (no suffix = bytes)"
-    echo "  Examples: 200g, 500m, 50g"
-    echo
 
     local new keys_mb
-    while true; do
-        new=$(ask "New max_size (blank to cancel):")
-        [[ -z "$new" ]] && { echo "Cancelled."; return 0; }
-        valid_size "$new" && keys_mb="$(wsi_nginx_keys_zone_mb "$new")" && break
-        red "Invalid format. Use digits + optional k/m/g (e.g. 200g)."
+    if [[ -n "$given" ]]; then
+        new="$given"
+        { valid_size "$new" && keys_mb="$(wsi_nginx_keys_zone_mb "$new")"; } \
+            || die "Invalid max_size '$new': use digits + optional k/m/g (e.g. 200g)."
+    else
+        echo "Enter new max_size with an optional unit suffix:"
+        echo "  k/K = KB    m/M = MB    g/G = GB    (no suffix = bytes)"
+        echo "  Examples: 200g, 500m, 50g"
         echo
-    done
+        while true; do
+            new=$(ask "New max_size (blank to cancel):")
+            [[ -z "$new" ]] && { echo "Cancelled."; return 0; }
+            valid_size "$new" && keys_mb="$(wsi_nginx_keys_zone_mb "$new")" && break
+            red "Invalid format. Use digits + optional k/m/g (e.g. 200g)."
+            echo
+        done
+    fi
 
     echo
     echo "  Current   : $(bold "$cur") (keys zone $(get_setting "$LIVE_CONF" keys_zone || true))"
@@ -293,9 +310,11 @@ change_max_size() {
         echo
     fi
     echo
-    local confirm
-    confirm=$(ask "Apply this change? [y/N]")
-    [[ "$confirm" =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
+    if [[ -z "$given" ]]; then
+        local confirm
+        confirm=$(ask "Apply this change? [y/N]")
+        [[ "$confirm" =~ ^[Yy]$ ]] || { echo "Cancelled."; return 0; }
+    fi
 
     [[ -f "$LIVE_CONF" ]] || die "$LIVE_CONF not found."
     # Kept until nginx -t has accepted the change: a config nginx rejects must
@@ -357,6 +376,22 @@ change_max_size() {
 }
 
 # ---- main ----------------------------------------------------------
+
+ASSUME_YES=0
+case "${1:-}" in
+    "") ;;
+    --status)
+        [[ $# -eq 1 ]] || die "Usage: $0 --status"
+        show_status; exit 0 ;;
+    --set-max-size)
+        [[ $# -eq 2 && -n "$2" ]] || die "Usage: $0 --set-max-size SIZE   (e.g. 200g)"
+        change_max_size "$2"; exit 0 ;;
+    --clear)
+        [[ $# -eq 2 && "$2" == "--yes" ]] || die "Usage: $0 --clear --yes"
+        ASSUME_YES=1; clear_cache; exit 0 ;;
+    *)
+        die "Unknown option '$1'. Options: --status, --set-max-size SIZE, --clear --yes" ;;
+esac
 
 if [[ $EUID -ne 0 ]]; then
     yellow "Warning: not running as root — write/reload operations will likely fail."

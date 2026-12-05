@@ -5,6 +5,14 @@ maintenance scripts, updates, backup / restore, server sync, sign-in,
 caches, logs and analytics. All `infra/*.sh` scripts must be run as root
 (`sudo bash infra/<script>.sh`).
 
+> **`sudo tesseractl`** does most of what this guide describes from one
+> interactive menu. It changes the settings in `/etc/wsi/wsi.env` (and the
+> nginx tile-cache size and access log) with checks, a backup and only the
+> restarts each change needs, shows service health and setting problems, and
+> runs updates and cache maintenance. See [`tesseractl.md`](./tesseractl.md).
+> The scripts and hand edits below keep working, and this guide stays the
+> reference for what each setting does.
+
 Related documents:
 - [`../QUICKSTART_FOR_UBUNTU.md`](../QUICKSTART_FOR_UBUNTU.md) — full step-by-step production install.
 - [`architecture.md`](./architecture.md) — architecture overview and supported-format table.
@@ -233,7 +241,7 @@ rewritten by anything on the path, and its `install.sh` runs as root. Use
 
 | Path | Contents |
 |---|---|
-| `/etc/wsi/wsi.env` | Environment variables and secrets — never regenerated. `update.sh` adds a `WSI_MFA_KEY` when the file has none (see [`WSI_MFA_KEY`](#wsi_mfa_key)), and rewrites a line in it only when you pass `WSI_LAN_HOST` / `WSI_LAN_PROBE_TIMEOUT_MS` / `WSI_PUBLIC_BASE_URL` to it, see [Setting the three build-time values](#setting-the-three-build-time-values). (`set-workers.sh` and `set-cache-size.sh` also edit their own keys when you run them.) |
+| `/etc/wsi/wsi.env` | Environment variables and secrets — never regenerated. `update.sh` adds a `WSI_MFA_KEY` when the file has none (see [`WSI_MFA_KEY`](#wsi_mfa_key)), and rewrites a line in it only when you pass `WSI_LAN_HOST` / `WSI_LAN_PROBE_TIMEOUT_MS` / `WSI_PUBLIC_BASE_URL` to it, see [Setting the three build-time values](#setting-the-three-build-time-values). (`set-workers.sh` and `set-cache-size.sh` also edit their own keys when you run them, and `tesseractl` the keys you change in it; it keeps the previous file in `/etc/wsi/backups`.) |
 | `/var/lib/wsi/` | WSI files, thumbnails, assets, SQLite database |
 
 If `WSI_ALLOWED_EXTENSIONS` in `/etc/wsi/wsi.env` lists multi-file formats

@@ -220,7 +220,8 @@ jobs:
           root_tests=(test_install_symlink_guard.sh test_update_rollback.sh
                       test_install_root_sources.sh test_set_workers_env.sh
                       test_nginx_cache_tool.sh test_sync_from.sh
-                      test_root_guard.sh test_install_nginx_restore.sh)
+                      test_root_guard.sh test_install_nginx_restore.sh
+                      test_tesseractl_entry.sh)
           set +e
           failed=()
           for n in "${root_tests[@]}"; do
