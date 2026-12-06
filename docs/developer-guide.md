@@ -107,16 +107,17 @@ Related documents:
 - `infra/install-ops-tools.sh` — optional post-install installer for operator utilities (unattended-upgrades, fail2ban, smartmontools, sysstat, goaccess, htop, ncdu, jq, tmux). Run manually after `install.sh`; not invoked by `update.sh`.
 - `infra/update.sh` — one-command updater (fetch → check out the latest `vX.Y.Z` tag → re-run `install.sh` → restart → health check, rolling back on failure).
 - `infra/sync-from.sh` — copies another Tessera server's content onto this one: a standby backup server, or `--all` for a move to a new machine. See [Server-to-server sync](#server-to-server-sync-infrasync-fromsh).
+- `infra/tesseractl.sh` — `sudo tesseractl` (install.sh installs the `/usr/local/bin/tesseractl` launcher, `wsi_install_tesseractl_shim` in `infra/lib/wsi-common.sh`): the interactive settings / status / update / maintenance tool for operators. The Python package is `infra/lib/tesseractl/` (stdlib only, run with `python3 -I -B`): `schema.json` (the catalogue of every `wsi.env` key: group, tier, type, default, how it applies), `rules.py` (checks across settings, feature states, presets), `apply.py` (the plan, backup, atomic write, restarts / `install.sh`, roll-back), and the screens in `__main__.py`. See [`tesseractl.md`](./tesseractl.md).
 - `infra/set-cache-size.sh` — interactive WSI tile cache size configurator.
 - `infra/set-workers.sh` — interactive Uvicorn worker count configurator.
-- `infra/lib/` — helpers the infra scripts share, read from the same tree as the script using them: `wsi-common.sh` (sourced by `install.sh`, `update.sh`, `nginx-cache.sh`, `sync-from.sh` and the Makefile's `frontend-build`: the `wsi.env` read-back, the `WSI_PUBLIC_BASE_URL` origin check, the `run_git` setup, the release-tag pick, the nginx `keys_zone` sizing), `envfile_set.py` (the `wsi.env` rewrite behind `set-workers.sh` / `set-cache-size.sh`), `replica_db.py` (the database side of `sync-from.sh`, stdlib-only so it also runs on the source fed over ssh), and `nginx_tls_carry.py` (`install.sh`'s move of a certbot-patched site file's TLS lines into `wsi-tls.conf`; see below).
+- `infra/lib/` — helpers the infra scripts share, read from the same tree as the script using them: `wsi-common.sh` (sourced by `install.sh`, `update.sh`, `nginx-cache.sh`, `sync-from.sh` and the Makefile's `frontend-build`: the `wsi.env` read-back, the `WSI_PUBLIC_BASE_URL` origin check, the `run_git` setup, the release-tag pick, the nginx `keys_zone` sizing), `envfile_set.py` (the `wsi.env` rewrite behind `set-workers.sh` / `set-cache-size.sh` and tesseractl), `replica_db.py` (the database side of `sync-from.sh`, stdlib-only so it also runs on the source fed over ssh), and `nginx_tls_carry.py` (`install.sh`'s move of a certbot-patched site file's TLS lines into `wsi-tls.conf`; see below).
 - `infra/nginx-cache.sh` — interactive nginx tile cache manager (clear contents / change `max_size`).
 - `infra/systemd/` — systemd units installed by `install.sh`: `wsi-app.service` (main backend), `wsi-sync.service` (single-worker live-sync on port 8001), `wsi-cache-stat.{service,timer}` (cache-size sampling), `wsi-avahi-reload.{service,path}` (mDNS reload), `wsi-restart.{service,path}` (watches `/run/wsi/restart.trigger` to restart `wsi-app` for a restore / reset apply). It also holds the helper scripts the units run: `start-wsi-app.sh` (`wsi-app.service`'s `ExecStart`), `wsi-calc.sh` (worker / cache sizing) and `wsi-cache-stat.sh` (installed as `/usr/local/bin/wsi-cache-stat`).
 - `infra/nginx/wsi.conf` — nginx site config (http-context upstreams, rate-limit zones, the tile and edge-authz cache zones, CF-hop maps, the token-masking `wsi_combined` log format; in the server block the body-size / timeout defaults, security headers and CSP); `include`s the location snippet below.
 - `infra/nginx/wsi-locations.conf` — reusable `location` snippet installed to `/etc/nginx/snippets/`; holds all the proxied route blocks so a second server block (e.g. a TLS vhost) can reuse them with one `include`. The `/dzi/`, `/thumbs/` and `/assets/` blocks are HTTP-cached and shared across authenticated users, gated at the edge by an `auth_request` to the internal `/_wsi_authz` → `/api/edge-authz` probe.
 - `infra/nginx/wsi-tls.conf` — the operator's TLS settings (listen 443, certificate, HSTS, redirect), included by the site's server block and installed to `/etc/nginx/snippets/` by `install.sh` only when missing, so TLS survives the site file being replaced on every update; `install.sh` migrates a certbot-patched site file into it first (`infra/lib/nginx_tls_carry.py`, tested by `services/app/tests/test_nginx_tls_carry.py`, `infra/tests/test_install_nginx_restore.sh` and, against a real nginx, `infra/tests/test_tls_serving_nginx.sh`), and refuses to replace a site file with TLS it cannot attribute to certbot unless `WSI_NGINX_DISCARD_SITE_TLS=1`.
 - `infra/nginx/wsi-access-log.conf` — the site's default `access_log` (the token-masking `wsi_combined` format), installed to `/etc/nginx/snippets/` by `install.sh` only when missing, so an operator's edit (`access_log off;`, their own format) survives updates.
-- `infra/wsi.env.example` — environment variables template loaded by systemd.
+- `infra/wsi.env.example` — environment variables template loaded by systemd. **A new environment variable** goes here, in `docs/operations.md` where it belongs, and in `infra/lib/tesseractl/schema.json` (group, tier, type, the code's default, help, and what it restarts); `services/app/tests/test_tesseractl_schema.py` fails when the code reads a key the schema lacks, or when their defaults differ.
 - `docs/architecture.md` — architecture overview and supported-format table.
 - `docs/operations.md` — operations reference (maintenance scripts, backup / restore, server sync, sign-in, caches, analytics).
 - `docs/tour-markdown.md` — tour-step Markdown reference (the `SafeMarkdown` allow-list, tour assets, authoring limits).
@@ -579,9 +580,15 @@ sudo bash infra/tests/test_nginx_cache_tool.sh # nginx-cache.sh refuses untruste
                                            # trees, imports nothing from the
                                            # cwd, sizes keys_zone with
                                            # max_size, capped at a quarter
-                                           # of RAM (nginx -t checked);
+                                           # of RAM (nginx -t checked), and
+                                           # its non-interactive options;
                                            # every python3 runs with -I; the
                                            # foreign-owner case needs root
+sudo bash infra/tests/test_tesseractl_entry.sh # tesseractl.sh refuses untrusted
+                                           # trees before running its Python,
+                                           # asks for sudo, and runs through
+                                           # the /usr/local/bin launcher
+                                           # (ownership cases need root)
 sudo bash infra/tests/test_install_symlink_guard.sh # install.sh never chowns /
                                            # chmods through a symlink under
                                            # /var/lib/wsi (needs root)
@@ -1147,6 +1154,7 @@ What the installer provisions:
 See **[`operations.md`](./operations.md)** for:
 
 - `infra/update.sh` — one-command updater (fetch tags → checkout latest `vX.Y.Z` → rebuild → restart → health check)
+- `infra/tesseractl.sh` (`sudo tesseractl`) — the interactive tool that covers the settings, status, update and maintenance below in one menu; see [`tesseractl.md`](./tesseractl.md)
 - `infra/set-cache-size.sh` — interactive WSI tile cache size configurator
 - `infra/set-workers.sh` — interactive Uvicorn worker count configurator
 - `infra/nginx-cache.sh` — clear the nginx tile cache or change its `max_size`

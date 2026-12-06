@@ -292,3 +292,26 @@ wsi_nginx_keys_zone_cap_mb() {
     (( mb < 200 )) && mb=200
     printf '%s\n' "$mb"
 }
+
+# wsi_install_tesseractl_shim DEST REPO_DIR
+# Install DEST (/usr/local/bin/tesseractl), a two-line launcher for
+# REPO_DIR/infra/tesseractl.sh -- the operator's clone, never the deployed
+# copy under /opt/wsi (tesseractl.sh refuses that one). A launcher rather
+# than a symlink: tesseractl.sh resolves its own path and then checks that
+# tree, which works the same either way, but a file written here cannot be
+# redirected by whoever controls the link's target directory. The new file
+# is renamed over DEST, so a symlink planted at DEST is replaced, not
+# followed.
+wsi_install_tesseractl_shim() {
+    local dest="$1" repo="$2" tmp
+    tmp="$(mktemp "$(dirname -- "$dest")/.tesseractl.XXXXXX")" || return 1
+    if {
+        printf '#!/bin/bash\n'
+        printf '# Installed by Tessera infra/install.sh: runs tesseractl from the clone.\n'
+        printf 'exec /bin/bash %q "$@"\n' "$repo/infra/tesseractl.sh"
+    } > "$tmp" && chmod 0755 -- "$tmp" && mv -f -- "$tmp" "$dest"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    return 1
+}

@@ -68,7 +68,7 @@ exit 0
 SH
 chmod +x "$WORK/bin/nginx" "$WORK/bin/systemctl"
 
-# run_tool SCRIPT ANSWERS [ENV...] : runs it on a fresh copy of wsi.conf,
+# run_tool SCRIPT ANSWERS [ENV...] : runs it (with options TOOL_ARGS) on a fresh copy of wsi.conf,
 # from directory $RUN_CWD (default /); sets OUT, RC, CONF.
 RUN_CWD=/
 run_tool() {
@@ -79,9 +79,11 @@ run_tool() {
     rm -f "$WORK/max-size"
     OUT="$(cd "$RUN_CWD" && printf '%s' "$answers" | env PATH="$WORK/bin:$PATH" \
         WSI_MEMINFO="$WORK/meminfo-64g" WSI_NGINX_CONF="$CONF" WSI_NGINX_CACHE_SIZE_FILE="$WORK/max-size" \
-        WSI_NGINX_CACHE_DIR="$WORK/cache" "$@" bash "$script" 2>&1)"
+        WSI_NGINX_CACHE_DIR="$WORK/cache" "$@" bash "$script" "${TOOL_ARGS[@]}" 2>&1)"
     RC=$?
 }
+# Options for the script itself (the non-interactive ones); none by default.
+TOOL_ARGS=()
 # A 64 GiB host unless a test says otherwise: big enough that no size below
 # is capped, so the expectations do not depend on the machine running them.
 meminfo() { printf 'MemTotal:       %s kB\nMemFree:          1000 kB\n' "$2" > "$WORK/$1"; }
@@ -258,6 +260,35 @@ CONF
     expect "nginx -t accepts the rewritten tile zone ($(grep -oE 'keys_zone=[^ ]+' <<<"$DIRECTIVE"))" "0" \
         "$("$NGINX_BIN" -p "$NG" -c "$NG/nginx.conf" -e "$NG/error.log" -t >/dev/null 2>&1; echo $?)"
 fi
+
+# --- the non-interactive options tesseractl uses ---------------------------
+# Same checks and roll-back as the menu, without any question.
+TOOL_ARGS=(--set-max-size 100g); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+expect "--set-max-size: applies and persists without asking" "0|100g|100g|no" \
+    "$RC|$(max_size_of "$CONF")|$(cat "$WORK/max-size" 2>/dev/null)|$(grep -qE 'New max_size|Apply this change' <<<"$OUT" && echo yes || echo no)"
+TOOL_ARGS=(--set-max-size 1.5g); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+expect "--set-max-size with a bad size: refused, nothing changed" "1|50g|none" \
+    "$RC|$(max_size_of "$CONF")|$(cat "$WORK/max-size" 2>/dev/null || echo none)"
+touch "$WORK/nginx-fails"
+TOOL_ARGS=(--set-max-size 100g); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+rm -f "$WORK/nginx-fails"
+expect "--set-max-size that nginx -t rejects: fails, config put back" "1|same|none" \
+    "$RC|$(cmp -s "$INFRA/nginx/wsi.conf" "$CONF" && echo same)|$(cat "$WORK/max-size" 2>/dev/null || echo none)"
+TOOL_ARGS=(--status); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+expect "--status: statistics only, no menu" "0|no" \
+    "$RC|$(grep -q 'Choose an action' <<<"$OUT" && echo yes || echo no)"
+mkdir -p "$WORK/cache/a"
+: > "$WORK/cache/a/tile"
+TOOL_ARGS=(--clear --yes); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+expect "--clear --yes: cache emptied without asking" "0|0|no" \
+    "$RC|$(find "$WORK/cache" -mindepth 1 | wc -l)|$(grep -q "Type 'yes'" <<<"$OUT" && echo yes || echo no)"
+: > "$WORK/cache/tile"
+TOOL_ARGS=(--clear); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+expect "--clear without --yes: refused, nothing deleted" "1|1" \
+    "$RC|$(find "$WORK/cache" -mindepth 1 | wc -l)"
+TOOL_ARGS=(--frobnicate); run_tool "$INFRA/nginx-cache.sh" ''; TOOL_ARGS=()
+expect "an unknown option: refused" "1|yes" \
+    "$RC|$(grep -q "Unknown option '--frobnicate'" <<<"$OUT" && echo yes)"
 
 # --- every python3 the infra scripts run is isolated ----------------------
 # Code lines only, continuations joined; apt package lists, `command -v` and

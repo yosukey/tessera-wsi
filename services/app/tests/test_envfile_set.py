@@ -71,3 +71,35 @@ def test_without_the_right_to_chown_the_rewrite_still_succeeds(tmp_path, monkeyp
     monkeypatch.setattr(envfile_set.os, "chown", refused)
     envfile_set.write_atomic(str(env), ["A=2\n"])
     assert env.read_text() == "A=2\n"
+
+
+# --- unset / apply_changes (tesseractl) --------------------------------------
+
+def test_unset_comments_out_live_lines_only():
+    lines = ["# DZI_CACHE_SIZE=16 on a big host still ...\n",
+             "#DZI_CACHE_SIZE=8\n",
+             "  DZI_CACHE_SIZE=12\n",
+             "DZI_CACHE_SIZE_X=1\n"]
+    assert envfile_set.unset(lines, "DZI_CACHE_SIZE", "tesseractl") == [
+        "# DZI_CACHE_SIZE=16 on a big host still ...\n",
+        "#DZI_CACHE_SIZE=8\n",
+        "  #DZI_CACHE_SIZE=12\n",
+        "DZI_CACHE_SIZE_X=1\n"]
+
+
+def test_unset_then_set_reuses_the_commented_line():
+    lines = ["A=1\n", "DZI_CACHE_SIZE=12\n", "B=2\n"]
+    lines = envfile_set.unset(lines, "DZI_CACHE_SIZE", "tesseractl")
+    lines = envfile_set.apply_changes(lines, [("DZI_CACHE_SIZE", "10")], "tesseractl", "H")
+    assert lines == ["A=1\n", "DZI_CACHE_SIZE=10\n", "B=2\n"]
+
+
+def test_unset_adds_the_missing_newline_at_the_end():
+    assert envfile_set.unset(["A=1"], "A", "t") == ["#A=1\n"]
+
+
+def test_apply_changes_runs_in_order_under_one_heading():
+    lines = ["A=1\n", "B=2\n"]
+    out = envfile_set.apply_changes(lines, [("A", None), ("C", "3"), ("B", "5"), ("D", "4")],
+                                    "tesseractl", "Set by tesseractl")
+    assert out == ["#A=1\n", "B=5\n", "\n# Set by tesseractl\n", "C=3\n", "D=4\n"]

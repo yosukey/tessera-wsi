@@ -38,6 +38,7 @@ maintenance, release process, local development, feature notes) lives in:
 - **[`docs/developer-guide.md`](./docs/developer-guide.md)** — implementation-level reference for this codebase.
 - [`QUICKSTART_FOR_UBUNTU.md`](./QUICKSTART_FOR_UBUNTU.md) — full step-by-step production install.
 - [`docs/architecture.md`](./docs/architecture.md) — architecture overview and supported-format table.
+- [`docs/tesseractl.md`](./docs/tesseractl.md) — `sudo tesseractl`, the interactive tool for server settings, updates and maintenance.
 - [`docs/operations.md`](./docs/operations.md) — maintenance scripts and operations reference (updates, backup / restore, server sync, sign-in, caches, analytics).
 - [`docs/tour-markdown.md`](./docs/tour-markdown.md) — Markdown reference for tour step descriptions.
 

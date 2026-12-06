@@ -1292,6 +1292,12 @@ install -m 0644 "$REPO_DIR/infra/systemd/wsi-cache-stat.service" \
 install -m 0644 "$REPO_DIR/infra/systemd/wsi-cache-stat.timer" \
                 /etc/systemd/system/wsi-cache-stat.timer
 
+# /usr/local/bin/tesseractl: the settings / update / maintenance tool. A
+# launcher for infra/tesseractl.sh in this clone (REPO_DIR), so `sudo
+# tesseractl` works from any directory and follows the clone through updates.
+wsi_install_tesseractl_shim /usr/local/bin/tesseractl "$REPO_DIR" \
+    || warn "could not install /usr/local/bin/tesseractl; run it as: sudo bash $REPO_DIR/infra/tesseractl.sh"
+
 # wsi-avahi-reload.path watches /etc/avahi/services and triggers
 # wsi-avahi-reload.service to reload avahi-daemon whenever the wsi app
 # writes or removes its service file.  This avoids the need for the app
@@ -1829,6 +1835,9 @@ EOS
 fi
 
 cat <<EOS
+
+ Settings, updates and maintenance (interactive):
+     sudo tesseractl
 
  Smoke test:
      curl -fsSL http://127.0.0.1:8000/api/health
