@@ -19,6 +19,7 @@ import TourAssetsPanel from './TourAssetsPanel'
 afterEach(() => {
   cleanup()
   vi.resetAllMocks()
+  localStorage.clear()
 })
 
 function panel(tourId: number, setAssets: (a: { name: string; url: string }[]) => void, maxBytes: number | null = 2621440) {
@@ -106,5 +107,20 @@ describe('TourAssetsPanel', () => {
     expect(api.adminUploadTourAsset).toHaveBeenCalledTimes(1)
     await act(async () => { finishUpload({ name: 'a.png' }) })
     expect(input.disabled).toBe(false)
+  })
+})
+
+describe('TourAssetsPanel folding', () => {
+  it('counts the images in its header and folds away, remembering it', () => {
+    const { container } = render(panel(1, vi.fn()))
+    const toggle = screen.getByRole('button', { name: 'Tour images (assets) (0)' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('input[type=file]')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(container.querySelector('input[type=file]')).toBeNull()
+    cleanup()
+    const again = render(panel(1, vi.fn()))
+    expect(again.container.querySelector('input[type=file]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Tour images (assets) (0)' }).getAttribute('aria-expanded')).toBe('false')
   })
 })

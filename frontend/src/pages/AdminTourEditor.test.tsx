@@ -263,6 +263,41 @@ describe('AdminTourEditor save bar', () => {
   })
 })
 
+describe('AdminTourEditor step list while a step is open', () => {
+  it('folds the other steps to one line each, and unfolds them on Cancel', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2), step(3, 3)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    expect(screen.getAllByText(/^center=/)).toHaveLength(3)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
+    // Only the open step's form; the others keep their actions.
+    expect(screen.queryAllByText(/^center=/)).toHaveLength(0)
+    expect(screen.getByText('1. Step 1')).toBeTruthy()
+    expect(screen.getByText('3. Step 3')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getAllByText(/^center=/)).toHaveLength(3)
+  })
+
+  it('brings the opened step to the top of the list', async () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
+      mount()
+      await screen.findByText('1. Step 1')
+      fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
+      expect(scrolled).toHaveLength(1)
+      expect(scrolled[0].textContent).toContain('2. Step 2')
+      expect(scrolled[0].contains(screen.getByRole('textbox', { name: 'Label' }))).toBe(true)
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+  })
+})
+
 describe('AdminTourEditor tour title', () => {
   it('holds the title still while its save is in flight, and sends it once', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))

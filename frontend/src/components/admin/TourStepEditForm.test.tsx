@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import React from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
 import type { EditState } from '../../lib/tourEditHelpers'
 import TourStepEditForm from './TourStepEditForm'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  localStorage.clear()
+})
 
 const editState: EditState = {
   label: 'my unsaved label', description_md: '', rotation_deg: '0', fov_um_w: '100', fov_um_h: '100',
@@ -79,5 +82,59 @@ describe('TourStepEditForm actions', () => {
       },
     })
     expect(screen.getByText('Annotations (1)')).toBeTruthy()
+  })
+})
+
+describe('TourStepEditForm view', () => {
+  it('sums the view up on one line and keeps the numbers behind a toggle', () => {
+    renderForm({ editState: { ...editState, center_x: '1234.6', center_y: '50', fov_um_w: '400', fov_um_h: '300', rotation_deg: '12.34' } })
+    expect(screen.getByText('Center (1235, 50) · 400 × 300 µm · 12.3°')).toBeTruthy()
+    expect(screen.queryByRole('spinbutton', { name: 'Center X (px)' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Edit values ▸' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect((screen.getByRole('spinbutton', { name: 'Center X (px)' }) as HTMLInputElement).value).toBe('1234.6')
+  })
+
+  it('marks an estimated field of view', () => {
+    renderForm({ fovEstimated: true })
+    expect(screen.getByText('(estimated)')).toBeTruthy()
+  })
+
+  it('shows a dash for a field that holds no number', () => {
+    renderForm({ editState: { ...editState, center_x: '' } })
+    expect(screen.getByText(/^Center \(—, 0\)/)).toBeTruthy()
+  })
+})
+
+describe('TourStepEditForm transition', () => {
+  it('is one line, and off on the last step', () => {
+    renderForm({ hasNext: false })
+    const select = screen.getByRole('combobox', { name: 'Transition to next step' }) as HTMLSelectElement
+    expect(select.disabled).toBe(true)
+    expect(select.value).toBe('none')
+  })
+})
+
+describe('TourStepEditForm folding', () => {
+  it('folds the description and remembers it', () => {
+    renderForm()
+    const toggle = screen.getByRole('button', { name: 'Description' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('textarea')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('textarea')).toBeNull()
+    cleanup()
+    renderForm()
+    expect(screen.getByRole('button', { name: 'Description' }).getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('folds the annotations on their own, count still in view', () => {
+    renderForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Annotations (0)' }))
+    expect(screen.queryByText(/No annotations yet/)).toBeNull()
+    expect(document.querySelector('textarea')).not.toBeNull()
   })
 })

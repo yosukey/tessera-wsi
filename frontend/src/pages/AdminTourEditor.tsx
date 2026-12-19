@@ -773,6 +773,12 @@ export default function AdminTourEditor() {
   const saveOpenStepRef = useRef(saveOpenStep)
   saveOpenStepRef.current = saveOpenStep
   const editorOpen = editingStepId !== null
+  // Opening a step folds the others (see the step list), which moves it:
+  // bring it to the top of the list, where its form has the room.
+  useEffect(() => {
+    if (editingStepId === null) return
+    editingCardRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [editingStepId])
   useEffect(() => {
     if (!editorOpen) return
     const onKey = (e: KeyboardEvent) => {
@@ -1228,10 +1234,30 @@ export default function AdminTourEditor() {
           />
 
           <h3 style={{ marginTop: 18 }}>{t('adminTour.stepsTitle')}</h3>
-          {sortedSteps.map((s, idx) => (
-            <div key={s.id} ref={editingStepId === s.id ? editingCardRef : undefined} onClick={() => { setSelectedStepId(s.id); viewer.jumpToStep(s) }} style={{ border: selectedStepId === s.id ? '2px solid var(--color-brand-600)' : '1px solid var(--color-border)', borderRadius: 10, padding: 10, marginBottom: 10, cursor: 'pointer' }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <div style={{ fontWeight: 800 }}>{s.order}. {s.label}</div>
+          {sortedSteps.map((s, idx) => {
+            // While a step is open, the others fold to one line each so the
+            // open one isn't lost between them; their actions stay at hand.
+            const compact = editingStepId !== null && editingStepId !== s.id
+            return (
+            <div
+              key={s.id}
+              ref={editingStepId === s.id ? editingCardRef : undefined}
+              onClick={() => { setSelectedStepId(s.id); viewer.jumpToStep(s) }}
+              style={{
+                border: selectedStepId === s.id ? '2px solid var(--color-brand-600)' : '1px solid var(--color-border)',
+                borderRadius: compact ? 8 : 10,
+                padding: compact ? '4px 8px' : 10,
+                marginBottom: compact ? 6 : 10,
+                cursor: 'pointer',
+                scrollMarginTop: 8,
+                ...(compact ? { fontSize: 13 } : {}),
+              }}
+            >
+              <div style={{ display: 'flex', gap: compact ? 4 : 8, alignItems: 'center' }}>
+                <div style={{
+                  fontWeight: compact ? 600 : 800,
+                  ...(compact ? { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } : {}),
+                }} title={compact ? `${s.order}. ${s.label}` : undefined}>{s.order}. {s.label}</div>
                 <button style={{ marginLeft: 'auto' }} onClick={(e) => { e.stopPropagation(); moveStep(s.id, -1) }} disabled={tourWriteBusy || idx === 0}>↑</button>
                 <button onClick={(e) => { e.stopPropagation(); moveStep(s.id, 1) }} disabled={tourWriteBusy || idx === sortedSteps.length - 1}>↓</button>
                 <button onClick={(e) => { e.stopPropagation(); duplicateStep(s) }} disabled={tourWriteBusy}>{t('adminTour.duplicate')}</button>
@@ -1244,7 +1270,7 @@ export default function AdminTourEditor() {
                 <button onClick={(e) => { e.stopPropagation(); delStep(s.id) }} disabled={tourWriteBusy || savingStepId === s.id}>{t('adminTour.delete')}</button>
               </div>
 
-              {editingStepId === s.id && editState ? (
+              {compact ? null : editingStepId === s.id && editState ? (
                 <TourStepEditForm
                   editState={editState}
                   setEditState={setEditState}
@@ -1280,7 +1306,8 @@ export default function AdminTourEditor() {
                 </>
               )}
             </div>
-          ))}
+            )
+          })}
         </div>
 
         {editingStep && editState && (
@@ -1289,7 +1316,7 @@ export default function AdminTourEditor() {
             dirty={stepDirty}
             saving={savingStepId === editingStep.id}
             conflict={stepConflict !== null && stepConflict.id === editingStep.id}
-            onJump={() => editingCardRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+            onJump={() => editingCardRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })}
             onSave={saveOpenStep}
             onCancel={() => {
               // Warn before discarding unsaved changes (stepDirty compares

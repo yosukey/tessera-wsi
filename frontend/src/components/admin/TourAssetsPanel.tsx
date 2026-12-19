@@ -8,6 +8,7 @@ import {
 } from '../../lib/api'
 import { formatByteLimit } from '../../lib/admin/validation'
 import { useI18n } from '../../lib/i18n'
+import { useCollapsedPanel } from '../../lib/admin/tourEditorPanels'
 import { clientSafeFilename } from '../../lib/safeFilename'
 import { useAdminBlobUrl } from '../../hooks/useAdminBlobUrl'
 import { useInFlight } from '../../hooks/useInFlight'
@@ -42,6 +43,8 @@ interface Props {
 
 export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAssets, maxBytes, onInsertMarkdown, editorOpen }: Props) {
   const { t } = useI18n()
+  const [collapsed, toggleCollapsed] = useCollapsedPanel('assets')
+  const bodyId = React.useId()
   const [assetMsg, setAssetMsg] = useState('')
   const [assetDuplicatePolicy, setAssetDuplicatePolicy] = useState<'rename' | 'overwrite'>('rename')
   // One upload / delete at a time: each answer replaces the whole list with
@@ -139,7 +142,26 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
 
   return (
     <>
-      <h3 style={{ marginTop: 0 }}>{t('adminTour.assetsTitle')}</h3>
+      <h3 style={{ marginTop: 0 }}>
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          aria-expanded={!collapsed}
+          aria-controls={bodyId}
+          style={{
+            background: 'transparent', border: 'none', padding: 0, cursor: 'pointer',
+            font: 'inherit', color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 6,
+          }}
+        >
+          <span aria-hidden style={{ fontSize: '0.8em', opacity: 0.6 }}>{collapsed ? '▸' : '▾'}</span>
+          {t('adminTour.assetsTitle')} ({assets.length})
+        </button>
+      </h3>
+      {/* Folded, an upload's outcome still shows: it may land after the fold. */}
+      {collapsed ? (
+        assetMsg && <div style={{ fontSize: 12, marginTop: 6, whiteSpace: 'pre-wrap', opacity: 0.85 }}>{assetMsg}</div>
+      ) : (
+      <div id={bodyId}>
       <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 8 }}>
         {t('adminTour.assetsHelp')} <code>{`![caption](/assets/tours/${tourPublicId}/file.png)`}</code> {t('adminTour.assetsHelpSuffix')}
       </div>
@@ -180,6 +202,8 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
             </div>
           ))}
         </div>
+      )}
+      </div>
       )}
     </>
   )

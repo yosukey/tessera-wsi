@@ -46,6 +46,10 @@ export const STORAGE_KEYS = {
   // leaving for another admin page or a viewer and coming back keeps them
   // (see lib/admin/slideListState). Removed on logout.
   adminSlideListState: 'wsi.admin.slideListState',
+  // Which parts of the tour editor's sidebar the author folded away
+  // (localStorage, so the choice outlives the tab): a JSON map of panel name
+  // to true; see lib/admin/tourEditorPanels.
+  tourEditorCollapsed: 'wsi.admin.tourEditorCollapsed',
   syncDisplayName: 'wsi.sync.displayName',
   syncPresenterSidebarCollapsed: 'wsi.sync.presenterSidebarCollapsed',
   // Indicator (localStorage, so it persists across sessions on this browser)
