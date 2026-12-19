@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
 import type { EditState } from '../../lib/tourEditHelpers'
 import TourStepEditForm from './TourStepEditForm'
@@ -14,9 +14,6 @@ const editState: EditState = {
 }
 
 function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>> = {}) {
-  const handlers = {
-    onSave: vi.fn(), onCancel: vi.fn(), onReloadConflict: vi.fn(), onOverwriteConflict: vi.fn(),
-  }
   render(
     <I18nProvider>
       <TourStepEditForm
@@ -30,44 +27,18 @@ function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>
         addingShape={null}
         setAddingShape={() => {}}
         cancelDraft={() => {}}
+        selectedKeys={[]}
+        setSelectedKeys={() => {}}
+        openKey={null}
+        setOpenKey={() => {}}
+        onCopyToNext={() => {}}
         onApplyCurrentView={() => {}}
-        onCopyPinToNext={() => {}}
-        onCopyShapeToNext={() => {}}
-        saving={false}
-        conflict={false}
         fovEstimated={false}
-        {...handlers}
         {...props}
       />
     </I18nProvider>,
   )
-  return handlers
 }
-
-describe('TourStepEditForm conflict banner', () => {
-  it('is absent until a save conflicts', () => {
-    renderForm()
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('keeps the edits on screen and offers reload or overwrite', () => {
-    const h = renderForm({ conflict: true })
-    expect(screen.getByRole('alert').textContent).toContain('changed in another window or by another user')
-    // The user's unsaved edits are still in the fields.
-    expect(screen.getByDisplayValue('my unsaved label')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Reload (discard my changes)' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Overwrite with mine' }))
-    expect(h.onReloadConflict).toHaveBeenCalledTimes(1)
-    expect(h.onOverwriteConflict).toHaveBeenCalledTimes(1)
-    expect(h.onSave).not.toHaveBeenCalled()
-  })
-
-  it('disables both ways out while a save is in flight', () => {
-    renderForm({ conflict: true, saving: true })
-    expect((screen.getByRole('button', { name: 'Reload (discard my changes)' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Overwrite with mine' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-})
 
 describe('TourStepEditForm label', () => {
   it('is marked required and not flagged while it holds text', () => {
@@ -86,24 +57,27 @@ describe('TourStepEditForm label', () => {
     expect(input.getAttribute('aria-describedby')).toBe(hint.id)
   })
 
-  it('brings a blank label into view when Save or Overwrite is pressed', () => {
-    const h = renderForm({ editState: { ...editState, label: '' }, conflict: true })
-    const input = screen.getByRole('textbox', { name: 'Label' })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(document.activeElement).toBe(input)
-    // The refusal itself (and its message) stays with the editor's save.
-    expect(h.onSave).toHaveBeenCalledTimes(1)
-    ;(document.activeElement as HTMLElement).blur()
-    fireEvent.click(screen.getByRole('button', { name: 'Overwrite with mine' }))
-    expect(document.activeElement).toBe(input)
-    expect(h.onOverwriteConflict).toHaveBeenCalledTimes(1)
+  it('hands the label field to the editor so its save bar can bring it into view', () => {
+    const ref = React.createRef<HTMLInputElement>()
+    renderForm({ labelInputRef: ref })
+    expect(ref.current).toBe(screen.getByRole('textbox', { name: 'Label' }))
+  })
+})
+
+describe('TourStepEditForm actions', () => {
+  it('keeps Save and Cancel out of the form (they live in the save bar)', () => {
+    renderForm()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('leaves the focus alone when the label is filled in', () => {
-    renderForm()
-    const save = screen.getByRole('button', { name: 'Save' })
-    save.focus()
-    fireEvent.click(save)
-    expect(document.activeElement).toBe(save)
+  it('counts the annotations in the section title', () => {
+    renderForm({
+      editState: {
+        ...editState,
+        pins: [{ id: 'p1', x: 1, y: 1, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000 }],
+      },
+    })
+    expect(screen.getByText('Annotations (1)')).toBeTruthy()
   })
 })

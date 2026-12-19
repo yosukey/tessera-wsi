@@ -199,6 +199,70 @@ describe('AdminTourEditor step label', () => {
   })
 })
 
+describe('AdminTourEditor save bar', () => {
+  const saveBar = () => screen.queryByRole('region', { name: 'Save step' })
+
+  it('appears only while a step is open, naming it', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    expect(saveBar()).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
+    expect(saveBar()!.textContent).toContain('Editing 2. Step 2')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(saveBar()).toBeNull()
+  })
+
+  it('marks unsaved changes', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.queryByText('● Unsaved changes')).toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
+    expect(screen.getByText('● Unsaved changes')).toBeTruthy()
+    expect(saveBar()!.textContent).toContain('Editing 1. Renamed')
+  })
+
+  it('saves on Ctrl+S or ⌘+S while a step is open, instead of the browser\'s Save page', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    api.adminUpdateStep.mockResolvedValue({ step: { ...step(1, 1), label: 'Renamed', revision: 2 }, revision: 2 })
+    mount()
+    await screen.findByText('1. Step 1')
+    // Nothing open: the browser keeps its shortcut.
+    expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
+    expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(false)
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    expect(api.adminUpdateStep.mock.calls[0][2]).toMatchObject({ label: 'Renamed' })
+  })
+
+  it('brings a blank label into view when Save is pressed', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [{ ...step(1, 1), label: '' }]))
+    mount()
+    await screen.findByText(/^1\./)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Label' }))
+    expect(api.adminUpdateStep).not.toHaveBeenCalled()
+  })
+
+  it('leaves the focus alone when the label is filled in', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    api.adminUpdateStep.mockResolvedValue({ step: { ...step(1, 1), revision: 2 }, revision: 2 })
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const save = screen.getByRole('button', { name: 'Save' })
+    save.focus()
+    fireEvent.click(save)
+    expect(document.activeElement).toBe(save)
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+  })
+})
+
 describe('AdminTourEditor tour title', () => {
   it('holds the title still while its save is in flight, and sends it once', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))

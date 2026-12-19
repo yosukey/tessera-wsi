@@ -101,7 +101,7 @@ export function normalizeRotationDeg(raw: number | string | undefined | null): n
 // Small "#N" chip rendered alongside the pin/shape so the on-canvas item
 // can be cross-referenced with the same-numbered card in the side editor.
 // Uses the pin/shape color as background and an auto-contrast foreground.
-export function buildIndexBadge(index: number, color: string): HTMLElement {
+export function buildIndexBadge(index: number | string, color: string): HTMLElement {
   const el = document.createElement('div')
   el.textContent = `#${index}`
   el.style.position = 'absolute'
@@ -206,7 +206,7 @@ export function createPinOverlay(
   colorName: string | undefined | null,
   rotationDeg: number = 0,
   label: string = '',
-  index: number | null = null,
+  index: number | string | null = null,
 ): PinOverlay {
   const color = resolvePinColor(colorName)
   if (shape === 'arrow') {

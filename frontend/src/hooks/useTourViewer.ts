@@ -24,6 +24,7 @@ import {
 } from '../lib/tourShapes'
 import { makeShapeId, stepPins, type EditState, type Step } from '../lib/tourEditHelpers'
 import { orderAnnotations, nextShapeZ } from '../lib/tourLayers'
+import { annotationKey, annotationNumbers } from '../lib/tourAnnotationList'
 import { captureStepFrame, fovFromPhysical, stepMpp, stepViewportBounds } from '../lib/tourStepView'
 
 type TourLike = { slide_id: number } | null
@@ -38,7 +39,14 @@ interface Args {
   editingStep: Step | null
   onAddPin: (x: number, y: number) => void
   onAddShape: (shape: Shape) => void
+  // Annotations picked in the editor's list (annotationKey form), outlined on
+  // the canvas while their step is being edited.
+  highlightKeys?: readonly string[]
 }
+
+// Outline of an annotation picked in the editor's list. An outline (not a
+// border) so the overlay's size, and with it OSD's placement, stays the same.
+const HIGHLIGHT_OUTLINE = '2px solid #059669'
 
 // How far apart (in level-0 pixels) two consecutive freehand samples must
 // be before both are kept. Filters out pointer jitter so the SVG path stays
@@ -72,6 +80,7 @@ export function useTourViewer({
   editingStep,
   onAddPin,
   onAddShape,
+  highlightKeys = [],
 }: Args) {
   const viewerDivRef = useRef<HTMLDivElement | null>(null)
   const scaleBarDivRef = useRef<HTMLDivElement | null>(null)
@@ -273,7 +282,7 @@ export function useTourViewer({
     }
   }
 
-  function renderStepAnnotations(step: Step | null, localEdit?: EditState | null) {
+  function renderStepAnnotations(step: Step | null, localEdit?: EditState | null, highlighted: ReadonlySet<string> = new Set()) {
     const viewer = osdRef.current
     if (!viewer) return
     // Clear first, unconditionally: when the selected step becomes null (e.g.
@@ -284,23 +293,31 @@ export function useTourViewer({
     if (!step) return
 
     // Show the on-canvas index badge (#1, #2, …) only while editing this
-    // step, since that's when the side editor cards exist to cross-reference.
+    // step, since that's when the side list exists to cross-reference. The
+    // number is the annotation's row in that list (lib/tourAnnotationList).
     const showIndex = !!localEdit
     const pins = localEdit ? localEdit.pins : stepPins(step)
     const shapes = localEdit ? localEdit.shapes_l0 : (step.shapes_l0 || []).map(normalizeShape)
+    const numbers = showIndex ? annotationNumbers(pins, shapes) : null
     // Add bottom → top in the shared z order. OSD stacks overlays by DOM
     // insertion order (each overlay is wrapped in an absolutely-positioned
     // .openseadragon-overlay-wrapper with no z-index), so adding in z order IS
     // what sets the stacking — pins default above shapes and explicit
     // reordering is honoured. This effect re-runs (clearOverlays + re-add) on
     // any pin/shape/z change, so the insertion order always tracks the current
-    // z order. The badge number stays the per-kind array index (matching the
-    // editor cards), independent of the paint order.
+    // z order.
     orderAnnotations(pins, shapes).forEach((entry) => {
+      const key = annotationKey(entry.kind, entry.item.id)
+      const badge = numbers?.get(key) ?? null
       if (entry.kind === 'pin') {
         const p = entry.item
         const shape = normalizePinShape(p.shape)
-        const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label, showIndex ? entry.index + 1 : null)
+        const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label, badge)
+        if (showIndex && highlighted.has(key)) {
+          overlay.root.style.outline = HIGHLIGHT_OUTLINE
+          overlay.root.style.outlineOffset = '3px'
+          overlay.root.style.borderRadius = '4px'
+        }
         const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
         viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape) })
         overlayElsRef.current.push(overlay.root)
@@ -308,7 +325,11 @@ export function useTourViewer({
         if (overlay.graphicRotator) graphicRotatorsRef.current.push({ el: overlay.graphicRotator, baseRot: overlay.graphicBaseRotation })
       } else {
         const sh = entry.item
-        const overlay = createShapeOverlay(sh, showIndex ? entry.index + 1 : null)
+        const overlay = createShapeOverlay(sh, badge)
+        if (showIndex && highlighted.has(key)) {
+          overlay.root.style.outline = HIGHLIGHT_OUTLINE
+          overlay.root.style.outlineOffset = '4px'
+        }
         const vp = viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(sh.x, sh.y, sh.w, sh.h))
         viewer.addOverlay({ element: overlay.root, location: vp })
         overlayElsRef.current.push(overlay.root)
@@ -688,8 +709,13 @@ export function useTourViewer({
     // Only feed the draft editState when the step on screen IS the step being
     // edited. Peeking at another step (selectedStep != editingStep) must draw
     // that step's committed pins/shapes, not the edited step's uncommitted draft.
-    renderStepAnnotations(selectedStep, selectedStep?.id === editingStep?.id ? editState : null)
-  }, [selectedStep, editState, editingStep, osdGen])
+    renderStepAnnotations(
+      selectedStep,
+      selectedStep?.id === editingStep?.id ? editState : null,
+      new Set(highlightKeys),
+    )
+    // Keyed on the joined keys: callers pass a fresh array every render.
+  }, [selectedStep, editState, editingStep, osdGen, highlightKeys.join('|')])
 
   // Manage the single draft overlay independently of the committed render
   // path. Runs on every draftShape mutation (at most once per animation

@@ -301,7 +301,7 @@ function buildShapeLabelRotator(): HTMLElement {
 // Build the OSD overlay for a shape. `root` is sized by OSD to fit the
 // level-0 bounding box; the optional rotator wraps label/badge so they stay
 // readable and correctly placed against the rotated AABB.
-export function createShapeOverlay(shape: Shape, index: number | null = null): ShapeOverlay {
+export function createShapeOverlay(shape: Shape, index: number | string | null = null): ShapeOverlay {
   const kind = normalizeShapeKind(shape.kind)
   const { stroke, fill } = shapeStyle(shape)
   const labelPosition = normalizeShapeLabelPosition(shape.label_position)
