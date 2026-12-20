@@ -77,6 +77,10 @@ const sectionStyle: React.CSSProperties = {
   borderRadius: 10,
   padding: '4px 10px 10px',
   marginTop: 10,
+  // A fieldset is otherwise never narrower than its widest unbroken line (a
+  // long annotation label, cut short with an ellipsis): on a phone that
+  // pushed the section past the screen's edge.
+  minWidth: 0,
 }
 
 const legendStyle: React.CSSProperties = {

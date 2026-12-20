@@ -866,9 +866,23 @@ export default function AdminTourEditor() {
   const editorOpen = editingStepId !== null
   // Opening a step folds the others (see the step list), which moves it:
   // bring it to the top of the list, where its form has the room.
+  // Its Edit button goes as it opens, and the save bar as it closes: focus
+  // that went with them (a keyboard user's) moves to the open step, and
+  // back to the step's Edit button, rather than to the top of the page.
+  const lastEditingStepIdRef = useRef<number | null>(null)
   useEffect(() => {
-    if (editingStepId === null) return
+    const focusLost = () => !document.activeElement || document.activeElement === document.body
+    if (editingStepId === null) {
+      const closed = lastEditingStepIdRef.current
+      lastEditingStepIdRef.current = null
+      if (closed !== null && focusLost()) {
+        document.querySelector<HTMLElement>(`[data-step-edit="${closed}"]`)?.focus({ preventScroll: true })
+      }
+      return
+    }
+    lastEditingStepIdRef.current = editingStepId
     editingCardRef.current?.scrollIntoView?.({ block: 'start' })
+    if (focusLost()) editingCardRef.current?.focus({ preventScroll: true })
   }, [editingStepId])
   useEffect(() => {
     if (!editorOpen) return
@@ -1344,6 +1358,7 @@ export default function AdminTourEditor() {
             <div
               key={s.id}
               ref={editingStepId === s.id ? editingCardRef : undefined}
+              {...(editingStepId === s.id ? { role: 'group', 'aria-labelledby': `step-title-${s.id}`, tabIndex: -1 } : {})}
               onClick={() => { setSelectedStepId(s.id); viewer.jumpToStep(s) }}
               style={{
                 border: selectedStepId === s.id ? '2px solid var(--color-brand-600)' : '1px solid var(--color-border)',
@@ -1356,7 +1371,7 @@ export default function AdminTourEditor() {
               }}
             >
               <div style={{ display: 'flex', gap: compact ? 4 : 8, alignItems: 'center' }}>
-                <div style={{
+                <div id={`step-title-${s.id}`} style={{
                   fontWeight: compact ? 600 : 800,
                   ...(compact ? { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } : {}),
                 }} title={compact ? `${s.order}. ${s.label}` : undefined}>{s.order}. {s.label}</div>
@@ -1367,7 +1382,7 @@ export default function AdminTourEditor() {
                     Edit for the open step only invites a silent re-init that
                     discards in-progress changes. */}
                 {editingStepId !== s.id && (
-                  <button onClick={(e) => { e.stopPropagation(); startEdit(s) }} disabled={!slide || savingStepId !== null}>{t('adminTour.edit')}</button>
+                  <button data-step-edit={s.id} onClick={(e) => { e.stopPropagation(); startEdit(s) }} disabled={!slide || savingStepId !== null}>{t('adminTour.edit')}</button>
                 )}
                 <button onClick={(e) => { e.stopPropagation(); delStep(s.id) }} disabled={tourWriteBusy || savingStepId === s.id}>{t('adminTour.delete')}</button>
               </div>

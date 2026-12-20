@@ -242,6 +242,34 @@ describe('AdminTourEditor save bar', () => {
     expect(saveBar()).toBeNull()
   })
 
+  it('keeps a keyboard user\'s place: on the open step, then back on its Edit button', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    const edit = screen.getAllByRole('button', { name: 'Edit' })[1]
+    edit.focus()
+    fireEvent.click(edit)
+    // The Edit button went as the step opened: focus is on the open step.
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: '2. Step 2' }))
+    // The save bar goes as the step closes: focus returns to its Edit button.
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    fireEvent.click(cancel)
+    expect(saveBar()).toBeNull()
+    expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'Edit' })[1])
+  })
+
+  it('leaves focus where it is when the step opens from elsewhere', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    const down = screen.getAllByRole('button', { name: '↓' })[0]
+    down.focus()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    expect(screen.getByRole('textbox', { name: 'Label' })).toBeTruthy()
+    expect(document.activeElement).toBe(down)
+  })
+
   it('marks unsaved changes', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
     mount()

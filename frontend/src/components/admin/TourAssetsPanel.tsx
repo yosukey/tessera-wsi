@@ -165,8 +165,8 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
       <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 8 }}>
         {t('adminTour.assetsHelp')} <code>{`![caption](/assets/tours/${tourPublicId}/file.png)`}</code> {t('adminTour.assetsHelpSuffix')}
       </div>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-        <input type="file" accept="image/*" onChange={onUploadAsset} disabled={assetBusy} />
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+        <input type="file" accept="image/*" onChange={onUploadAsset} disabled={assetBusy} style={{ maxWidth: '100%' }} />
         <label style={{ fontSize: 12 }}>{t('adminTour.duplicateFileLabel')}</label>
         <select value={assetDuplicatePolicy} disabled={assetBusy} onChange={(e) => setAssetDuplicatePolicy(e.target.value as 'rename' | 'overwrite')}>
           <option value="rename">{t('adminTour.duplicateRename')}</option>

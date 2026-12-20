@@ -441,6 +441,24 @@ describe('useTourViewer canvas and list linkage', () => {
     expect(marker().style.outline).toContain('solid')
   })
 
+  it('places labels and badges again once a web font has loaded', async () => {
+    const fonts = new EventTarget()
+    Object.defineProperty(document, 'fonts', { value: fonts, configurable: true })
+    try {
+      const { v } = await mount(editing())
+      const marker = () => [...v.overlays].reverse().find((el) => (el.textContent || '').includes('#1'))!
+      const turned = () => [...marker().querySelectorAll<HTMLElement>('*')].some((el) => el.style.transform === 'rotate(-30deg)')
+      // The view turned without an update-viewport of its own: only the font
+      // event brings the badge round.
+      ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+      expect(turned()).toBe(false)
+      act(() => { fonts.dispatchEvent(new Event('loadingdone')) })
+      await waitFor(() => expect(turned()).toBe(true))
+    } finally {
+      delete (document as unknown as { fonts?: unknown }).fonts
+    }
+  })
+
   it('redraws the step for its annotations, not for the rest of the edit', async () => {
     const args = editing()
     const { v, rerender } = await mount(args)

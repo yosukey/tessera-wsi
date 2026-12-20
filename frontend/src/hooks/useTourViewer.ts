@@ -847,6 +847,11 @@ export function useTourViewer({
         })
       }
       v.addHandler('update-viewport', onViewportUpdate)
+      // A web font that arrives after the labels were placed changes their
+      // widths, which a shape's badge goes by (it keeps left of a wide
+      // label): place them again then too.
+      const fonts = typeof document !== 'undefined' ? document.fonts : undefined
+      fonts?.addEventListener?.('loadingdone', onViewportUpdate)
 
       cleanup = () => {
         // Capture the viewport BEFORE destroying so the next effect run
@@ -868,6 +873,7 @@ export function useTourViewer({
         detachRotate()
         detachNoFlip()
         v.removeHandler('update-viewport', onViewportUpdate)
+        fonts?.removeEventListener?.('loadingdone', onViewportUpdate)
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
         // A queued draft frame would add its overlay to the destroyed viewer.
         if (draftRafRef.current) { cancelAnimationFrame(draftRafRef.current); draftRafRef.current = 0 }
