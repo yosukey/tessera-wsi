@@ -23,7 +23,7 @@ import {
   type ShapeOverlay,
 } from '../lib/tourShapes'
 import { makeShapeId, stepPins, type EditState, type Step } from '../lib/tourEditHelpers'
-import { orderAnnotations, nextShapeZ } from '../lib/tourLayers'
+import { orderAnnotations, nextShapeZ, type OrderedAnnotation } from '../lib/tourLayers'
 import { annotationKey, annotationNumbers } from '../lib/tourAnnotationList'
 import { groupBounds } from '../lib/tourGroups'
 import { hitTestAnnotations } from '../lib/tourHitTest'
@@ -89,6 +89,21 @@ const HIGHLIGHT_OUTLINE = '2px solid #059669'
 // follows a stroke's or a marker's own outline and sits beside the outline
 // of a selected one.
 const HOVER_FILTER = 'drop-shadow(0 0 2px #f59e0b) drop-shadow(0 0 5px #f59e0b)'
+
+// One annotation's overlay, and the parts of it that follow the view.
+type AnnotationOverlay = {
+  root: HTMLElement
+  labelRotator: HTMLElement | null
+  graphic: { el: HTMLElement; baseRot: number } | null
+  shape: ShapeOverlay | null
+}
+
+// Take `item` out of `list`, in place.
+function dropFrom<T>(list: T[], item: T | null): void {
+  if (item === null) return
+  const i = list.indexOf(item)
+  if (i >= 0) list.splice(i, 1)
+}
 
 // Whether a click asks to add to the selection.
 function additiveClick(ev: any): boolean {
@@ -164,6 +179,18 @@ export function useTourViewer({
   const labelRotatorsRef = useRef<HTMLElement[]>([])
   const graphicRotatorsRef = useRef<{ el: HTMLElement; baseRot: number }[]>([])
   const shapeOverlaysRef = useRef<ShapeOverlay[]>([])
+  // Each annotation's overlay by annotationKey, and the open group's box.
+  const annotationOverlaysRef = useRef(new Map<string, AnnotationOverlay>())
+  const groupBoxRef = useRef<HTMLElement | null>(null)
+  // The edited step as last drawn (its annotations, their badges, and what
+  // the drawing was keyed on), so that opening or closing a group changes
+  // only that group's overlays (see showOpenGroup).
+  const drawnRef = useRef<{
+    deps: readonly unknown[]
+    pins: EditState['pins']
+    shapes: EditState['shapes_l0']
+    numbers: Map<string, string>
+  } | null>(null)
   // The in-progress drag draft is tracked separately from the committed
   // overlays so a fast freehand drag (one setDraftShape per frame)
   // doesn't tear down and re-add every existing pin/shape on every frame.
@@ -335,6 +362,9 @@ export function useTourViewer({
     graphicRotatorsRef.current = []
     shapeOverlaysRef.current = []
     annotationElsRef.current = new Map()
+    annotationOverlaysRef.current = new Map()
+    groupBoxRef.current = null
+    drawnRef.current = null
     glowingRef.current = new Map()
     outlinedRef.current = new Map()
   }
@@ -442,54 +472,144 @@ export function useTourViewer({
     // z order.
     orderAnnotations(pins, shapes).forEach((entry) => {
       const key = annotationKey(entry.kind, entry.item.id)
-      const badge = numbers?.get(key) ?? null
-      if (entry.kind === 'pin') {
-        const p = entry.item
-        const shape = normalizePinShape(p.shape)
-        const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label, badge)
-        const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
-        // A pin's size is fixed (its root has a set width and height; label
-        // and badge hang outside it): OSD need not measure it on every frame,
-        // a read that, between the other overlays' writes, forced a layout per
-        // pin per frame.
-        viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape), checkResize: false })
-        overlayElsRef.current.push(overlay.root)
-        annotationElsRef.current.set(key, overlay.root)
-        if (overlay.labelRotator) labelRotatorsRef.current.push(overlay.labelRotator)
-        if (overlay.graphicRotator) graphicRotatorsRef.current.push({ el: overlay.graphicRotator, baseRot: overlay.graphicBaseRotation })
-      } else {
-        const sh = entry.item
-        const overlay = createShapeOverlay(sh, badge)
-        const vp = viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(sh.x, sh.y, sh.w, sh.h))
-        viewer.addOverlay({ element: overlay.root, location: vp })
-        overlayElsRef.current.push(overlay.root)
-        annotationElsRef.current.set(key, overlay.root)
-        if (overlay.labelRotator) shapeOverlaysRef.current.push(overlay)
-      }
+      addAnnotationOverlay(viewer, key, entry, numbers?.get(key) ?? null)
     })
-
-    // The open group's box, around all its members, above them.
-    if (showIndex && openGroup) {
-      const members = orderAnnotations(pins, shapes).filter((e) => e.item.group_id === openGroup)
-      const box = groupBounds(members)
-      if (box) {
-        const el = document.createElement('div')
-        el.style.outline = GROUP_OUTLINE
-        el.style.outlineOffset = '10px'
-        el.style.borderRadius = '6px'
-        el.style.pointerEvents = 'none'
-        el.dataset.groupBox = openGroup
-        viewer.addOverlay({
-          element: el,
-          location: viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(box.x, box.y, box.w, box.h)),
-        })
-        overlayElsRef.current.push(el)
-      }
+    if (numbers) {
+      drawGroupBox(viewer, pins, shapes, openGroup)
+      drawnRef.current = { deps: [], pins, shapes, numbers }
     }
 
     applyAllLabelCounterRotations()
     applyHover()
     applyHighlight()
+  }
+
+  // Add one annotation's overlay, on top of the others, and record it.
+  function addAnnotationOverlay(
+    viewer: OpenSeadragon.Viewer,
+    key: string,
+    entry: OrderedAnnotation,
+    badge: string | null,
+  ): AnnotationOverlay {
+    let added: AnnotationOverlay
+    if (entry.kind === 'pin') {
+      const p = entry.item
+      const shape = normalizePinShape(p.shape)
+      const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label, badge)
+      const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
+      // A pin's size is fixed (its root has a set width and height; label
+      // and badge hang outside it): OSD need not measure it on every frame,
+      // a read that, between the other overlays' writes, forced a layout per
+      // pin per frame.
+      viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape), checkResize: false })
+      added = {
+        root: overlay.root,
+        labelRotator: overlay.labelRotator,
+        graphic: overlay.graphicRotator ? { el: overlay.graphicRotator, baseRot: overlay.graphicBaseRotation } : null,
+        shape: null,
+      }
+    } else {
+      const sh = entry.item
+      const overlay = createShapeOverlay(sh, badge)
+      const vp = viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(sh.x, sh.y, sh.w, sh.h))
+      viewer.addOverlay({ element: overlay.root, location: vp })
+      added = { root: overlay.root, labelRotator: null, graphic: null, shape: overlay.labelRotator ? overlay : null }
+    }
+    overlayElsRef.current.push(added.root)
+    annotationElsRef.current.set(key, added.root)
+    annotationOverlaysRef.current.set(key, added)
+    if (added.labelRotator) labelRotatorsRef.current.push(added.labelRotator)
+    if (added.graphic) graphicRotatorsRef.current.push(added.graphic)
+    if (added.shape) shapeOverlaysRef.current.push(added.shape)
+    return added
+  }
+
+  // Rebuild one annotation's overlay (for a new badge) where the old one sat
+  // in the stack: OSD stacks overlays by DOM order and adds at the top.
+  function replaceAnnotationOverlay(
+    viewer: OpenSeadragon.Viewer,
+    key: string,
+    entry: OrderedAnnotation,
+    badge: string | null,
+  ): AnnotationOverlay {
+    const old = annotationOverlaysRef.current.get(key)!
+    const added = addAnnotationOverlay(viewer, key, entry, badge)
+    const oldWrap = old.root.parentElement
+    const newWrap = added.root.parentElement
+    if (oldWrap && newWrap && oldWrap.parentElement && oldWrap.parentElement === newWrap.parentElement) {
+      oldWrap.parentElement.insertBefore(newWrap, oldWrap)
+    }
+    try { viewer.removeOverlay(old.root) } catch {}
+    dropFrom(overlayElsRef.current, old.root)
+    dropFrom(labelRotatorsRef.current, old.labelRotator)
+    dropFrom(graphicRotatorsRef.current, old.graphic)
+    dropFrom(shapeOverlaysRef.current, old.shape)
+    return added
+  }
+
+  // The open group's box, around all its members, above them; none when no
+  // group is open.
+  function drawGroupBox(
+    viewer: OpenSeadragon.Viewer,
+    pins: EditState['pins'],
+    shapes: EditState['shapes_l0'],
+    openGroup: string | null,
+  ) {
+    const old = groupBoxRef.current
+    if (old) {
+      try { viewer.removeOverlay(old) } catch {}
+      dropFrom(overlayElsRef.current, old)
+      groupBoxRef.current = null
+    }
+    if (!openGroup) return
+    const members = orderAnnotations(pins, shapes).filter((e) => e.item.group_id === openGroup)
+    const box = groupBounds(members)
+    if (!box) return
+    const el = document.createElement('div')
+    el.style.outline = GROUP_OUTLINE
+    el.style.outlineOffset = '10px'
+    el.style.borderRadius = '6px'
+    el.style.pointerEvents = 'none'
+    el.dataset.groupBox = openGroup
+    viewer.addOverlay({
+      element: el,
+      location: viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(box.x, box.y, box.w, box.h)),
+    })
+    overlayElsRef.current.push(el)
+    groupBoxRef.current = el
+  }
+
+  // Open or close a group on the edited step as it is drawn: only the
+  // overlays whose badge changes (the members of the group closed and of the
+  // group opened) are rebuilt, and the box moves. Redrawing the step instead
+  // rebuilt every overlay, and OSD measures each one it adds: seconds, at a
+  // thousand pins and a thousand shapes. False when nothing is drawn to
+  // change.
+  function showOpenGroup(openGroup: string | null): boolean {
+    const viewer = osdRef.current
+    const drawn = drawnRef.current
+    if (!viewer || !drawn) return false
+    const numbers = annotationNumbers(drawn.pins, drawn.shapes, openGroup)
+    const changed = orderAnnotations(drawn.pins, drawn.shapes).filter((entry) => {
+      const key = annotationKey(entry.kind, entry.item.id)
+      return (numbers.get(key) ?? null) !== (drawn.numbers.get(key) ?? null)
+    })
+    if (changed.some((e) => !annotationOverlaysRef.current.has(annotationKey(e.kind, e.item.id)))) return false
+    const rot = viewer.viewport.getRotation() || 0
+    const placed: ShapeOverlay[] = []
+    for (const entry of changed) {
+      const key = annotationKey(entry.kind, entry.item.id)
+      const added = replaceAnnotationOverlay(viewer, key, entry, numbers.get(key) ?? null)
+      if (added.labelRotator) applyLabelCounterRotation(added.labelRotator, rot)
+      if (added.graphic) applyGraphicCounterRotation(added.graphic.el, added.graphic.baseRot, rot)
+      if (added.shape) placed.push(added.shape)
+    }
+    applyShapeLabelTransformsAll(placed, rot)
+    drawGroupBox(viewer, drawn.pins, drawn.shapes, openGroup)
+    drawn.numbers = numbers
+    applyHover()
+    applyHighlight()
+    return true
   }
 
   // Turn a press point + current pointer into the shape's bounding box.
@@ -930,11 +1050,13 @@ export function useTourViewer({
   const shownEdit = selectedStep?.id === editingStep?.id ? editState : null
   useEffect(() => {
     pickableRef.current = !!selectedStep && !!shownEdit
-    renderStepAnnotations(
-      selectedStep,
-      shownEdit,
-      shownEdit ? openGroupId : null,
-    )
+    const openGroup = shownEdit ? openGroupId : null
+    const deps = [selectedStep, editingStep, osdGen, !!shownEdit, shownEdit?.pins, shownEdit?.shapes_l0]
+    // Nothing but the open group changed: show it on the step as drawn.
+    const drawn = drawnRef.current
+    if (drawn && deps.every((d, i) => d === drawn.deps[i]) && showOpenGroup(openGroup)) return
+    renderStepAnnotations(selectedStep, shownEdit, openGroup)
+    if (drawnRef.current) drawnRef.current.deps = deps
     // Keyed on the annotations alone (all the canvas draws of the edit), so
     // typing a step's label or description doesn't redraw the step.
   }, [selectedStep, editingStep, osdGen, !!shownEdit, shownEdit?.pins, shownEdit?.shapes_l0, openGroupId])

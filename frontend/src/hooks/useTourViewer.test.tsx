@@ -9,7 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 type FakeViewer = {
   element: HTMLDivElement
   fire: (name: string, ev: Record<string, unknown>) => Record<string, unknown>
+  // Every overlay ever added, in the order added.
   overlays: HTMLElement[]
+  // The overlays on screen now, bottom of the stack first (OSD stacks them
+  // by the order of their wrappers in its container).
+  shown: () => HTMLElement[]
   viewport: { setRotation: ReturnType<typeof vi.fn>; fitBounds: ReturnType<typeof vi.fn> }
 }
 const osd = vi.hoisted(() => ({ viewers: [] as FakeViewer[] }))
@@ -29,8 +33,17 @@ vi.mock('openseadragon', () => {
       removeHandler: () => {},
       destroy: () => {},
       overlays: [] as HTMLElement[],
-      addOverlay(o: { element: HTMLElement }) { v.overlays.push(o.element) },
-      removeOverlay: () => {},
+      container: document.createElement('div'),
+      // As OSD does: each overlay in a wrapper, appended to its container.
+      addOverlay(o: { element: HTMLElement }) {
+        v.overlays.push(o.element)
+        const wrap = document.createElement('div')
+        wrap.className = 'openseadragon-overlay-wrapper'
+        wrap.appendChild(o.element)
+        v.container.appendChild(wrap)
+      },
+      removeOverlay(el: HTMLElement) { if (el.parentElement?.parentElement === v.container) el.parentElement.remove() },
+      shown: () => [...v.container.children].map((w) => w.firstElementChild as HTMLElement),
       // One event for every handler, as OSD raises it; returned so a test
       // can read what the handlers did to it.
       fire: (name: string, ev: Record<string, unknown>) => {
@@ -372,6 +385,65 @@ describe('useTourViewer groups on the canvas', () => {
     const { v } = await mount(editing(null))
     expect(badges(v)).toEqual(['#1'])
     expect(v.overlays.some((el) => el.dataset.groupBox)).toBe(false)
+  })
+
+  it('opens and closes a group without drawing the rest of the step again', async () => {
+    // Five loose pins above a group of a labelled pin and a rectangle.
+    const st = {
+      ...stepObj(1),
+      pins: [
+        ...[0, 1, 2, 3, 4].map((i) => ({ id: `q${i}`, x: 100 + 40 * i, y: 300, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_001 + i, group_id: '' })),
+        { id: 'p1', x: 50, y: 60, shape: 'pin', color: 'blue', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: 'g1' },
+      ],
+      shapes_l0: [{
+        id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+        points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+      }],
+    } as unknown as Step
+    const args = (openGroupId: string | null, hl: string[] = []) => baseArgs({
+      selectedStep: st, editingStep: st, openGroupId, highlightKeys: hl, hoverKeys: hl,
+      editState: editStateFor({ pins: st.pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+    const { v, rerender } = await mount(args(null, ['pin:p1']))
+    const shownBadges = () => v.shown().map((el) => (el.textContent || '').match(/#\d+(?:-\d+)?/)?.[0] ?? '-')
+    // Bottom first: the rectangle (no badge while closed), the pin with the group's number, then #5 … #1.
+    expect(shownBadges()).toEqual(['-', '#6', '#5', '#4', '#3', '#2', '#1'])
+    const before = v.shown()
+    const added = v.overlays.length
+    ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+
+    rerender(args('g1', ['pin:p1']))
+    // Two members get their own numbers, in their places in the stack; the box goes on top.
+    expect(v.overlays.length - added).toBe(3)
+    expect(shownBadges()).toEqual(['#6-2', '#6-1', '#5', '#4', '#3', '#2', '#1', '-'])
+    const now = v.shown()
+    expect(now[now.length - 1].dataset.groupBox).toBe('g1')
+    expect(now.slice(2, 7)).toEqual(before.slice(2, 7))
+    // The pin drawn again is still outlined and glowing, its label turned with the view.
+    expect(now[1]).not.toBe(before[1])
+    expect(now[1].style.outline).not.toBe('')
+    expect(now[1].style.filter).not.toBe('')
+    expect(now[1].innerHTML).toContain('rotate(-30deg)')
+
+    rerender(args(null, ['pin:p1']))
+    expect(shownBadges()).toEqual(['-', '#6', '#5', '#4', '#3', '#2', '#1'])
+    expect(v.shown().some((el) => el.dataset.groupBox)).toBe(false)
+    expect(v.overlays.length - added).toBe(5)
+  })
+
+  it('draws the step afresh when its annotations change with the group', async () => {
+    const st = groupedStep()
+    const args = (openGroupId: string | null, pins = st.pins) => baseArgs({
+      selectedStep: st, editingStep: st, openGroupId,
+      editState: editStateFor({ pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+    const { v, rerender } = await mount(args(null))
+    const added = v.overlays.length
+    rerender(args('g1', st.pins.map((p) => ({ ...p, label: 'Moved' }))))
+    // Both annotations and the box drawn again.
+    expect(v.overlays.length - added).toBe(3)
+    expect(v.shown()).toHaveLength(3)
+    expect(badges({ ...v, overlays: v.shown() }).sort()).toEqual(['#1-1', '#1-2'])
   })
 
   it('boxes an open group around its members and numbers each', async () => {
