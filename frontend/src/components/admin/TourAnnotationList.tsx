@@ -925,12 +925,13 @@ export function ColorControls({
   children?: React.ReactNode
 }) {
   const mixedHintId = React.useId()
-  const shownHex = Object.prototype.hasOwnProperty.call(PIN_COLORS, color)
-    ? PIN_COLORS[color as keyof typeof PIN_COLORS]
-    : (color || '').trim()
-  // The box shows the colour shown, again whenever that changes. Synced as
-  // it renders (not in an effect after), so no render pairs the new colour
-  // with the old text: that would read as a code typed and not applied.
+  // The code of the colour drawn, as the badge shows it: a preset's hex, a
+  // stored hex, and the default red for a value the canvas can't draw (one
+  // with spaces round it included), so typing the code meant applies it.
+  const shownHex = mixed ? '' : resolvePinColor(color)
+  // The box shows that code, again whenever it changes. Synced as it renders
+  // (not in an effect after), so no render pairs the new colour with the old
+  // text: that would read as a code typed and not applied.
   const [hexDraft, setHexDraft] = React.useState<string>(shownHex)
   const [syncedHex, setSyncedHex] = React.useState<string>(shownHex)
   if (syncedHex !== shownHex) {
@@ -957,7 +958,7 @@ export function ColorControls({
   // The native picker always holds some colour. Mixed, it holds one nobody
   // picks on purpose, so whatever is picked differs from it and is applied.
   const showMixed = mixed && !isHexColor(hexDraft)
-  const pickerValue = isHexColor(hexDraft) ? hexDraft : showMixed ? MIXED_PICKER_VALUE : resolvePinColor(color)
+  const pickerValue = isHexColor(hexDraft) ? hexDraft.trim() : showMixed ? MIXED_PICKER_VALUE : shownHex
   const mixedHint = mixed ? t('adminTour.group.colorMixed') : ''
 
   return (

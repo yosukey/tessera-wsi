@@ -648,14 +648,24 @@ describe('TourAnnotationList colour codes not yet applied', () => {
     expect(screen.getByTestId('colors').textContent).toBe('#123456 red blue')
   })
 
-  it('takes a stored colour with spaces round it as the one shown, with nothing to apply', () => {
+  it('shows a stored colour the canvas cannot draw as the red it is drawn in, and applies the code meant', () => {
+    // Spaces round it: the canvas and the badge draw the default red.
     const spaced = { ...base, pins: [pin('p1', 1_000_000, { label: 'Tumour', color: ' #12ab34 ' }), base.pins[1]] }
     const calls = reported(<Harness initial={spaced} initialOpen="pin:p1" />)
     const box = screen.getByRole('textbox', { name: 'Pick a custom color' }) as HTMLInputElement
-    expect(box.value).toBe('#12ab34')
+    const picker = screen.getByLabelText('Pick a custom color', { selector: 'input[type="color"]' }) as HTMLInputElement
+    expect(box.value).toBe('#ef4444')
+    expect(picker.value).toBe('#ef4444')
+    // Passing through the box changes nothing and reports nothing.
     fireEvent.focus(box)
     fireEvent.blur(box)
     expect(calls).toEqual([])
     expect(screen.getByTestId('colors').textContent).toBe(' #12ab34  red blue')
+    // The code it was meant to be is a change, and applies.
+    fireEvent.change(box, { target: { value: '#12ab34' } })
+    expect(calls).toEqual([true])
+    fireEvent.blur(box)
+    expect(calls).toEqual([true, false])
+    expect(screen.getByTestId('colors').textContent).toBe('#12ab34 red blue')
   })
 })
