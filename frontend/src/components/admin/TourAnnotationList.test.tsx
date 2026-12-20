@@ -7,6 +7,7 @@ import type { PinShape, ShapeKind } from '../../lib/api'
 import type { EditState } from '../../lib/tourEditHelpers'
 import { pin, shape } from '../../test/annotations'
 import TourAnnotationList from './TourAnnotationList'
+import { ColorDraftContext } from './colorDraft'
 
 afterEach(() => {
   cleanup()
@@ -622,5 +623,39 @@ describe('TourAnnotationList and the canvas', () => {
     } finally {
       Element.prototype.scrollIntoView = original
     }
+  })
+})
+
+describe('TourAnnotationList colour codes not yet applied', () => {
+  // What the boxes report to the editor (see ColorDraftContext).
+  function reported(ui: React.ReactElement) {
+    const calls: boolean[] = []
+    render(<ColorDraftContext.Provider value={(_box, pending) => { calls.push(pending) }}>{ui}</ColorDraftContext.Provider>)
+    return calls
+  }
+
+  it('reports nothing pending when a preset changes the colour shown, and a typed code until it applies', () => {
+    const calls = reported(<Harness initialOpen="pin:p1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Blue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Red' }))
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+    expect(calls).toEqual([])
+    const box = screen.getByRole('textbox', { name: 'Pick a custom color' })
+    fireEvent.change(box, { target: { value: '#123456' } })
+    expect(calls).toEqual([true])
+    fireEvent.blur(box)
+    expect(calls).toEqual([true, false])
+    expect(screen.getByTestId('colors').textContent).toBe('#123456 red blue')
+  })
+
+  it('takes a stored colour with spaces round it as the one shown, with nothing to apply', () => {
+    const spaced = { ...base, pins: [pin('p1', 1_000_000, { label: 'Tumour', color: ' #12ab34 ' }), base.pins[1]] }
+    const calls = reported(<Harness initial={spaced} initialOpen="pin:p1" />)
+    const box = screen.getByRole('textbox', { name: 'Pick a custom color' }) as HTMLInputElement
+    expect(box.value).toBe('#12ab34')
+    fireEvent.focus(box)
+    fireEvent.blur(box)
+    expect(calls).toEqual([])
+    expect(screen.getByTestId('colors').textContent).toBe(' #12ab34  red blue')
   })
 })

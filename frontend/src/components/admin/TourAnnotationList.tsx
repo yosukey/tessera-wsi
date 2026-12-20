@@ -927,9 +927,16 @@ export function ColorControls({
   const mixedHintId = React.useId()
   const shownHex = Object.prototype.hasOwnProperty.call(PIN_COLORS, color)
     ? PIN_COLORS[color as keyof typeof PIN_COLORS]
-    : color || ''
-  const [hexDraft, setHexDraft] = React.useState<string>('')
-  React.useEffect(() => { setHexDraft(shownHex) }, [shownHex])
+    : (color || '').trim()
+  // The box shows the colour shown, again whenever that changes. Synced as
+  // it renders (not in an effect after), so no render pairs the new colour
+  // with the old text: that would read as a code typed and not applied.
+  const [hexDraft, setHexDraft] = React.useState<string>(shownHex)
+  const [syncedHex, setSyncedHex] = React.useState<string>(shownHex)
+  if (syncedHex !== shownHex) {
+    setSyncedHex(shownHex)
+    setHexDraft(shownHex)
+  }
   // Only a colour that differs from the one shown: passing through the box,
   // or typing and then undoing, must not turn a named colour into its hex.
   // (A group in mixed colours shows none, so any colour typed there is

@@ -35,6 +35,13 @@ describe('resolveStepSave: what a finished save does to the step editor', () => 
     expect(r.message.key).toBe('adminTour.stepUpdatedEditsKept')
   })
 
+  it('keeps the editor open when a box holds a colour code typed and not yet applied', () => {
+    // The state is what was sent; the code typed since is not in it yet.
+    const r = resolveStepSave(7, sent, { stepId: 7, state: sent, unapplied: true }, saved(3))
+    expect(r).toMatchObject({ close: false, baseline: sent, revision: 3, conflict: null })
+    expect(r.message.key).toBe('adminTour.stepUpdatedEditsKept')
+  })
+
   it('keeps the editor open, saved, when the reload after the save failed', () => {
     const r = resolveStepSave(7, sent, { stepId: 7, state: sent }, saved(3, 'offline'))
     expect(r).toMatchObject({ close: false, baseline: sent, revision: 3, conflict: null })

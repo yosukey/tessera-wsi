@@ -209,6 +209,9 @@ export default function AdminTourEditor() {
       return next
     })
   }, [])
+  // Live mirror for saveEdit's continuation (see editStateRef).
+  const colorDraftsRef = useRef(colorDrafts)
+  useLayoutEffect(() => { colorDraftsRef.current = colorDrafts }, [colorDrafts])
 
   // Unsaved-changes guard, per source: an open step editor that diverges from
   // its saved baseline (or holds a colour code not yet applied), the inline
@@ -835,6 +838,7 @@ export default function AdminTourEditor() {
     const live = {
       stepId: editingStepIdRef.current,
       state: editStateRef.current ? JSON.stringify(editStateRef.current) : null,
+      unapplied: colorDraftsRef.current.size > 0,
     }
     const outcome = resolveStepSave(stepId, submitted, live, result)
     if (outcome.close) {

@@ -505,6 +505,34 @@ describe('AdminTourEditor save bar', () => {
     expect(bar.textContent).toContain('Unsaved changes')
   })
 
+  it('keeps a colour code typed while a save is out, instead of closing over it', async () => {
+    const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
+    let finish!: (v: unknown) => void
+    api.adminUpdateStep.mockReturnValue(new Promise((r) => { finish = r }))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Tumour'))!)
+    const box = screen.getByRole('textbox', { name: 'Pick a custom color' }) as HTMLInputElement
+    box.focus()
+    fireEvent.change(box, { target: { value: '#00ff00' } })
+    fireEvent.keyDown(box, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    expect(api.adminUpdateStep.mock.calls[0][2].pins[0].color).toBe('#00ff00')
+    // Back in the box while the save is out, another code typed.
+    expect(document.activeElement).toBe(box)
+    fireEvent.change(box, { target: { value: '#0000ff' } })
+    await act(async () => {
+      finish({ step: { ...pinned, pins: [{ ...pinned.pins[0], color: '#00ff00' }], revision: 2 }, revision: 2 })
+    })
+    // Saved, and still open with the code in its box: not closed over it.
+    expect(await screen.findByText('Step saved. Changes made while it was saving are still open in the editor and not saved yet.')).toBeTruthy()
+    const still = screen.getByRole('textbox', { name: 'Pick a custom color' }) as HTMLInputElement
+    expect(still.value).toBe('#0000ff')
+    expect(screen.getByRole('region', { name: 'Save step' }).textContent).toContain('Unsaved changes')
+  })
+
   it('stops counting a typed colour code once its box is gone', async () => {
     const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
     api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
