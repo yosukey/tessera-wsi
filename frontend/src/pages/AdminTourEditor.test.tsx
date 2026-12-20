@@ -471,6 +471,64 @@ describe('AdminTourEditor save bar', () => {
     expect(document.activeElement).toBe(box)
   })
 
+  it('counts a colour code typed and not yet applied as unsaved, for closing the tab too', async () => {
+    const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Tumour'))!)
+    const bar = screen.getByRole('region', { name: 'Save step' })
+    const leaving = () => {
+      const e = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(e)
+      return e.defaultPrevented
+    }
+    expect(bar.textContent).not.toContain('Unsaved changes')
+    expect(leaving()).toBe(false)
+    // Still in the box, so nothing applied yet: reloading would lose it.
+    const box = screen.getByRole('textbox', { name: 'Pick a custom color' })
+    box.focus()
+    fireEvent.change(box, { target: { value: '#00ff00' } })
+    expect(bar.textContent).toContain('Unsaved changes')
+    expect(leaving()).toBe(true)
+    // Half a code would not be applied, nor the colour shown already.
+    fireEvent.change(box, { target: { value: '#00ff0' } })
+    expect(bar.textContent).not.toContain('Unsaved changes')
+    expect(leaving()).toBe(false)
+    fireEvent.change(box, { target: { value: '#EF4444' } })
+    expect(leaving()).toBe(false)
+    // Applied, it is an ordinary unsaved edit.
+    fireEvent.change(box, { target: { value: '#00ff00' } })
+    fireEvent.blur(box)
+    expect(leaving()).toBe(true)
+    expect(bar.textContent).toContain('Unsaved changes')
+  })
+
+  it('stops counting a typed colour code once its box is gone', async () => {
+    const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Tumour'))!)
+    const box = screen.getByRole('textbox', { name: 'Pick a custom color' })
+    fireEvent.change(box, { target: { value: '#00ff00' } })
+    fireEvent.click(within(screen.getByRole('region', { name: 'Save step' })).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('textbox', { name: 'Pick a custom color' })).toBeNull()
+    const leaving = () => {
+      const e = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(e)
+      return e.defaultPrevented
+    }
+    expect(leaving()).toBe(false)
+    // Opened again, nothing is unsaved: the code went with the box.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByRole('region', { name: 'Save step' }).textContent).not.toContain('Unsaved changes')
+    expect(leaving()).toBe(false)
+  })
+
   it('does not take focus off an ordinary field on Ctrl+S', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
     api.adminUpdateStep.mockRejectedValue(new Error('offline'))

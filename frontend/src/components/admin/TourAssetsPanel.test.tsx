@@ -111,6 +111,13 @@ describe('TourAssetsPanel', () => {
 })
 
 describe('TourAssetsPanel folding', () => {
+  it('names its file picker and the duplicate-name choice', () => {
+    const { container } = render(panel(1, vi.fn()))
+    expect(screen.getByLabelText('Image to upload')).toBe(container.querySelector('input[type="file"]'))
+    const choice = screen.getByRole('combobox', { name: 'Duplicate filename' }) as HTMLSelectElement
+    expect(choice.value).toBe('rename')
+  })
+
   it('counts the images in its header and folds away, remembering it', () => {
     const { container } = render(panel(1, vi.fn()))
     const toggle = screen.getByRole('button', { name: 'Tour images (assets) (0)' })

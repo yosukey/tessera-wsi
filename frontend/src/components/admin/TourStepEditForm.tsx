@@ -128,6 +128,7 @@ export default function TourStepEditForm({
 }: Props) {
   const { t } = useI18n()
   const labelHintId = React.useId()
+  const descriptionId = React.useId()
   const numbersId = React.useId()
   // The view's numbers are rarely typed (Apply Current View sets them), so
   // they stay behind a toggle, with a one-line summary in their place.
@@ -283,8 +284,11 @@ export default function TourStepEditForm({
       <FoldableSection panel="description" title={t('adminTour.section.description')}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           <div>
-            <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.65, marginBottom: 4 }}>{t('adminTour.markdownEditor')}</div>
+            <label htmlFor={descriptionId} style={{ display: 'block', fontSize: 11, fontWeight: 600, opacity: 0.65, marginBottom: 4 }}>
+              {t('adminTour.markdownEditor')}
+            </label>
             <textarea
+              id={descriptionId}
               value={editState.description_md}
               maxLength={STEP_DESCRIPTION_MAX_LEN}
               onChange={(e) => setEditState({ ...editState, description_md: e.target.value })}

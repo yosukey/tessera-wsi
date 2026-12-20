@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router'
 import SafeMarkdown from '../components/SafeMarkdown'
@@ -11,6 +11,7 @@ import TourPublicUrl from '../components/admin/TourPublicUrl'
 import TourStepEditForm from '../components/admin/TourStepEditForm'
 import TourEditSaveBar from '../components/admin/TourEditSaveBar'
 import TourMetadataModal from '../components/admin/TourMetadataModal'
+import { ColorDraftContext } from '../components/admin/colorDraft'
 import { LinkButton, VisibilitySelect } from '../components/ui'
 import { Visibility, VisibilityError, applyVisibility, visibilityOf } from '../lib/visibility'
 import { apiErrorMessage } from '../lib/admin/apiError'
@@ -196,13 +197,27 @@ export default function AdminTourEditor() {
   const selected = useMemo(() => sortedSteps.find((s) => s.id === selectedStepId) || null, [sortedSteps, selectedStepId])
   const editingStep = useMemo(() => sortedSteps.find((s) => s.id === editingStepId) || null, [sortedSteps, editingStepId])
 
+  // The colour boxes of the open editor holding a code not yet applied, by
+  // box (each reports its own: see ColorDraftContext).
+  const [colorDrafts, setColorDrafts] = useState<ReadonlySet<string>>(() => new Set())
+  const reportColorDraft = useCallback((box: string, pending: boolean) => {
+    setColorDrafts((prev) => {
+      if (prev.has(box) === pending) return prev
+      const next = new Set(prev)
+      if (pending) next.add(box)
+      else next.delete(box)
+      return next
+    })
+  }, [])
+
   // Unsaved-changes guard, per source: an open step editor that diverges from
-  // its saved baseline, the inline title editor diverging from the saved
-  // title, and the metadata dialog holding unsaved picks. Kept apart so each
-  // prompt names what would actually be lost.
+  // its saved baseline (or holds a colour code not yet applied), the inline
+  // title editor diverging from the saved title, and the metadata dialog
+  // holding unsaved picks. Kept apart so each prompt names what would
+  // actually be lost.
   const stepDirty = useMemo(
-    () => !!editState && editBaseline !== null && JSON.stringify(editState) !== editBaseline,
-    [editState, editBaseline],
+    () => !!editState && editBaseline !== null && (JSON.stringify(editState) !== editBaseline || colorDrafts.size > 0),
+    [editState, editBaseline, colorDrafts],
   )
   const titleDirty = editingTitle !== null && editingTitle !== (tour?.title ?? '')
   const isDirty = stepDirty || titleDirty || metadataDirty
@@ -1399,32 +1414,34 @@ export default function AdminTourEditor() {
               </div>
 
               {compact ? null : editingStepId === s.id && editState ? (
-                <TourStepEditForm
-                  editState={editState}
-                  setEditState={setEditState}
-                  hasNext={nextStepAfter(s.id) !== null}
-                  addingPin={viewer.addingPin}
-                  setAddingPin={viewer.setAddingPin}
-                  pendingPinShape={pendingPinShape}
-                  setPendingPinShape={setPendingPinShape}
-                  addingShape={viewer.addingShape}
-                  setAddingShape={viewer.setAddingShape}
-                  cancelDraft={viewer.cancelDraft}
-                  selectedKeys={selectedAnnotationKeys}
-                  setSelectedKeys={setSelectedAnnotationKeys}
-                  openKey={openAnnotationKey}
-                  setOpenKey={setOpenAnnotationKey}
-                  onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
-                  drawIntoGroup={drawIntoGroupId}
-                  onHoverKey={setHoverAnnotationKey}
-                  revealNonce={annotationReveal}
-                  setDrawIntoGroup={setDrawIntoGroupId}
-                  pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
-                  lengthEstimated={!!slide && !slidePixelSize(slide)}
-                  onApplyCurrentView={applyCurrentViewToEdit}
-                  labelInputRef={stepLabelInputRef}
-                  fovEstimated={!!slide && !slidePixelSize(slide)}
-                />
+                <ColorDraftContext.Provider value={reportColorDraft}>
+                  <TourStepEditForm
+                    editState={editState}
+                    setEditState={setEditState}
+                    hasNext={nextStepAfter(s.id) !== null}
+                    addingPin={viewer.addingPin}
+                    setAddingPin={viewer.setAddingPin}
+                    pendingPinShape={pendingPinShape}
+                    setPendingPinShape={setPendingPinShape}
+                    addingShape={viewer.addingShape}
+                    setAddingShape={viewer.setAddingShape}
+                    cancelDraft={viewer.cancelDraft}
+                    selectedKeys={selectedAnnotationKeys}
+                    setSelectedKeys={setSelectedAnnotationKeys}
+                    openKey={openAnnotationKey}
+                    setOpenKey={setOpenAnnotationKey}
+                    onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
+                    drawIntoGroup={drawIntoGroupId}
+                    onHoverKey={setHoverAnnotationKey}
+                    revealNonce={annotationReveal}
+                    setDrawIntoGroup={setDrawIntoGroupId}
+                    pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
+                    lengthEstimated={!!slide && !slidePixelSize(slide)}
+                    onApplyCurrentView={applyCurrentViewToEdit}
+                    labelInputRef={stepLabelInputRef}
+                    fovEstimated={!!slide && !slidePixelSize(slide)}
+                  />
+                </ColorDraftContext.Provider>
               ) : (
                 <>
                   <div style={{ fontSize: 12, opacity: 0.8, marginTop: 6 }}>

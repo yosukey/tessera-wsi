@@ -49,6 +49,7 @@ import {
 } from '../../lib/tourBracket'
 import { formatLengthUm, type PixelSize } from '../../lib/scalebar'
 import type { EditState } from '../../lib/tourEditHelpers'
+import { ColorDraftContext } from './colorDraft'
 
 type T = (key: any, vars?: any) => string
 
@@ -103,6 +104,11 @@ function isHexColor(v: string): boolean {
 // Unicode glyphs used as compact kind icons in the list and its tools.
 const PIN_SHAPE_ICON: Record<PinShape, string> = { pin: '◆', circle: '●', arrow: '➤' }
 const SHAPE_KIND_ICON: Record<ShapeKind, string> = { rect: '▭', circle: '○', freehand: '〜', line: '╱', bracket: '[' }
+
+// The colour picker of a group in mixed colours: a value nobody picks on
+// purpose (a grey one step off), under a face in four of the presets.
+const MIXED_PICKER_VALUE = '#7f7f80'
+const MIXED_SWATCH = `linear-gradient(135deg, ${PIN_COLORS.red} 0 25%, ${PIN_COLORS.yellow} 25% 50%, ${PIN_COLORS.green} 50% 75%, ${PIN_COLORS.blue} 75% 100%)`
 
 const smallBtn: React.CSSProperties = { fontSize: 11, lineHeight: 1, padding: '3px 6px' }
 
@@ -617,9 +623,8 @@ function GroupRowItem({
   // Members in more than one colour show none (no swatch pressed, an empty
   // hex box), so any colour picked or typed is given to all of them.
   const firstShown = itemColor(firstMember).toLowerCase()
-  const color = row.members.every((m) => itemColor(m).toLowerCase() === firstShown)
-    ? (firstMember.kind === 'pin' ? firstMember.item.color : firstMember.item.stroke_color)
-    : ''
+  const mixed = !row.members.every((m) => itemColor(m).toLowerCase() === firstShown)
+  const color = mixed ? '' : (firstMember.kind === 'pin' ? firstMember.item.color : firstMember.item.stroke_color)
   return (
     <li
       data-annotation-key={row.key}
@@ -673,6 +678,7 @@ function GroupRowItem({
           <ColorControls
             t={t}
             color={color}
+            mixed={mixed}
             names="adminTour.shapeColor"
             pickerLabel={t('adminTour.group.colorPicker')}
             onChange={onRecolor}
@@ -899,9 +905,12 @@ function ShapeDetails({ t, shape, update, pixelSize, lengthEstimated }: {
 // color (a pin's, or a shape's stroke). A preset is stored by name, a custom
 // color as "#rrggbb"; the text field commits only a valid hex, on Enter or blur.
 // `names` is the i18n key prefix of the preset names (`${names}.${preset}`).
+// `mixed` (a group whose members differ) shows no colour: the picker gets a
+// many-coloured face instead of one colour it doesn't have.
 export function ColorControls({
   t,
   color,
+  mixed = false,
   names,
   pickerLabel,
   onChange,
@@ -909,11 +918,13 @@ export function ColorControls({
 }: {
   t: T
   color: string
+  mixed?: boolean
   names: string
   pickerLabel: string
   onChange: (next: string) => void
   children?: React.ReactNode
 }) {
+  const mixedHintId = React.useId()
   const shownHex = Object.prototype.hasOwnProperty.call(PIN_COLORS, color)
     ? PIN_COLORS[color as keyof typeof PIN_COLORS]
     : color || ''
@@ -927,6 +938,20 @@ export function ColorControls({
     const next = hexDraft.trim()
     if (isHexColor(next) && next.toLowerCase() !== shownHex.toLowerCase()) onChange(next)
   }
+  // A code that Enter or blur would apply is an unsaved edit until then.
+  const pending = isHexColor(hexDraft) && hexDraft.trim().toLowerCase() !== shownHex.toLowerCase()
+  const reportDraft = React.useContext(ColorDraftContext)
+  const boxId = React.useId()
+  React.useEffect(() => {
+    if (!reportDraft || !pending) return
+    reportDraft(boxId, true)
+    return () => reportDraft(boxId, false)
+  }, [reportDraft, boxId, pending])
+  // The native picker always holds some colour. Mixed, it holds one nobody
+  // picks on purpose, so whatever is picked differs from it and is applied.
+  const showMixed = mixed && !isHexColor(hexDraft)
+  const pickerValue = isHexColor(hexDraft) ? hexDraft : showMixed ? MIXED_PICKER_VALUE : resolvePinColor(color)
+  const mixedHint = mixed ? t('adminTour.group.colorMixed') : ''
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -954,24 +979,32 @@ export function ColorControls({
           />
         )
       })}
-      <input
-        type="color"
-        value={isHexColor(hexDraft) ? hexDraft : resolvePinColor(color)}
-        onChange={(e) => {
-          const v = e.target.value
-          setHexDraft(v)
-          onChange(v)
-        }}
-        aria-label={pickerLabel}
-        title={pickerLabel}
-        style={{ width: 28, height: 24, border: '1px solid var(--color-border)', borderRadius: 4, padding: 0, background: 'transparent' }}
-      />
+      <span style={{ position: 'relative', display: 'inline-flex' }}>
+        <input
+          type="color"
+          value={pickerValue}
+          onChange={(e) => {
+            const v = e.target.value
+            setHexDraft(v)
+            onChange(v)
+          }}
+          aria-label={pickerLabel}
+          aria-describedby={mixed ? mixedHintId : undefined}
+          title={showMixed ? `${pickerLabel} (${mixedHint})` : pickerLabel}
+          style={{ width: 28, height: 24, border: '1px solid var(--color-border)', borderRadius: 4, padding: 0, background: 'transparent' }}
+        />
+        {showMixed && (
+          <span aria-hidden data-mixed-colors="" style={{ position: 'absolute', inset: 1, borderRadius: 3, pointerEvents: 'none', background: MIXED_SWATCH }} />
+        )}
+      </span>
+      {mixed && <span id={mixedHintId} hidden>{mixedHint}</span>}
       <input
         type="text"
         value={hexDraft}
         maxLength={32}
         placeholder="#rrggbb"
         aria-label={pickerLabel}
+        aria-describedby={mixed ? mixedHintId : undefined}
         onChange={(e) => setHexDraft(e.target.value)}
         // Not the Enter that commits an IME composition (keyCode 229 is how
         // browsers that leave isComposing unset mark it).

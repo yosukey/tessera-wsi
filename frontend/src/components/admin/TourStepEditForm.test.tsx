@@ -139,6 +139,12 @@ describe('TourStepEditForm folding', () => {
     expect(document.querySelector('textarea')).toBeNull()
   })
 
+  it('names the description box by its caption', () => {
+    renderForm()
+    const box = screen.getByRole('textbox', { name: 'Markdown Editor' })
+    expect(box.tagName).toBe('TEXTAREA')
+  })
+
   it('unfolds the annotations when one of them is picked on the canvas', () => {
     const withPin: EditState = {
       ...editState,

@@ -71,12 +71,24 @@ export function contrastTextColor(cssColor: string): string {
   if (hex.length === 3 || hex.length === 4) {
     hex = hex.slice(0, 3).split('').map((c) => c + c).join('')
   }
-  const r = parseInt(hex.slice(0, 2), 16)
-  const g = parseInt(hex.slice(2, 4), 16)
-  const b = parseInt(hex.slice(4, 6), 16)
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000
-  return yiq >= 160 ? '#111' : '#fff'
+  // Whichever of the two reads better: the higher WCAG contrast ratio. (A
+  // brightness cut-off put white on the mid-tone presets, where it falls
+  // under the 4.5:1 small text needs: 2.3:1 on green.)
+  const L = relativeLuminance(parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16))
+  const onDark = (L + 0.05) / (DARK_TEXT_LUMINANCE + 0.05)
+  const onWhite = 1.05 / (L + 0.05)
+  return onDark >= onWhite ? '#111' : '#fff'
 }
+
+// WCAG 2 relative luminance of an sRGB colour (channels 0–255).
+function relativeLuminance(r: number, g: number, b: number): number {
+  const lin = (c: number) => {
+    const v = c / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+const DARK_TEXT_LUMINANCE = relativeLuminance(0x11, 0x11, 0x11)
 
 export function normalizePinShape(shape: string | undefined | null): PinShape {
   if (shape === 'arrow' || shape === 'pin' || shape === 'circle') return shape

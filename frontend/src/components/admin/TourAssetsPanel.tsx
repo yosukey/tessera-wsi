@@ -45,6 +45,7 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
   const { t } = useI18n()
   const [collapsed, toggleCollapsed] = useCollapsedPanel('assets')
   const bodyId = React.useId()
+  const duplicateId = React.useId()
   const [assetMsg, setAssetMsg] = useState('')
   const [assetDuplicatePolicy, setAssetDuplicatePolicy] = useState<'rename' | 'overwrite'>('rename')
   // One upload / delete at a time: each answer replaces the whole list with
@@ -166,9 +167,16 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
         {t('adminTour.assetsHelp')} <code>{`![caption](/assets/tours/${tourPublicId}/file.png)`}</code> {t('adminTour.assetsHelpSuffix')}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-        <input type="file" accept="image/*" onChange={onUploadAsset} disabled={assetBusy} style={{ maxWidth: '100%' }} />
-        <label style={{ fontSize: 12 }}>{t('adminTour.duplicateFileLabel')}</label>
-        <select value={assetDuplicatePolicy} disabled={assetBusy} onChange={(e) => setAssetDuplicatePolicy(e.target.value as 'rename' | 'overwrite')}>
+        <input
+          type="file"
+          accept="image/*"
+          onChange={onUploadAsset}
+          disabled={assetBusy}
+          aria-label={t('adminTour.assetUploadInput')}
+          style={{ maxWidth: '100%' }}
+        />
+        <label htmlFor={duplicateId} style={{ fontSize: 12 }}>{t('adminTour.duplicateFileLabel')}</label>
+        <select id={duplicateId} value={assetDuplicatePolicy} disabled={assetBusy} onChange={(e) => setAssetDuplicatePolicy(e.target.value as 'rename' | 'overwrite')}>
           <option value="rename">{t('adminTour.duplicateRename')}</option>
           <option value="overwrite">{t('adminTour.duplicateOverwrite')}</option>
         </select>

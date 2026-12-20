@@ -444,6 +444,50 @@ describe('TourAnnotationList groups', () => {
     expect(box.value).toBe('#ef4444')
   })
 
+  it('shows a group in mixed colours as no one colour on its picker, and applies any picked there', () => {
+    const { container } = render(<Harness initial={grouped} initialOpen="group:g1" />)
+    const picker = container.querySelector('input[type="color"]') as HTMLInputElement
+    expect(picker.getAttribute('aria-label')).toBe('Pick a custom color for all members')
+    // Neither member's colour (red, blue), under a face of several.
+    expect(['#ef4444', '#3b82f6']).not.toContain(picker.value)
+    expect(picker.parentElement!.querySelector('[data-mixed-colors]')).not.toBeNull()
+    expect(picker.title).toBe('Pick a custom color for all members (Members are in different colors)')
+    const hint = () => {
+      const id = picker.getAttribute('aria-describedby')
+      return id ? document.getElementById(id)?.textContent : null
+    }
+    expect(hint()).toBe('Members are in different colors')
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0]
+    expect(box.getAttribute('aria-describedby')).toBe(picker.getAttribute('aria-describedby'))
+    // Red, the first member's own, is given to all once picked.
+    fireEvent.change(picker, { target: { value: '#ef4444' } })
+    expect(screen.getByTestId('colors').textContent).toBe('red #ef4444 #ef4444')
+    expect(picker.value).toBe('#ef4444')
+    expect(picker.parentElement!.querySelector('[data-mixed-colors]')).toBeNull()
+    expect(picker.title).toBe('Pick a custom color for all members')
+    expect(hint()).toBeNull()
+  })
+
+  it('shows a colour code typed for a mixed group on its picker, without the many-coloured face', () => {
+    const { container } = render(<Harness initial={grouped} initialOpen="group:g1" />)
+    const picker = container.querySelector('input[type="color"]') as HTMLInputElement
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0]
+    fireEvent.change(box, { target: { value: '#123456' } })
+    expect(picker.value).toBe('#123456')
+    expect(picker.parentElement!.querySelector('[data-mixed-colors]')).toBeNull()
+    // Still mixed until it is applied.
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+  })
+
+  it('gives a single-colour annotation its own colour on the picker, with no mixed face', () => {
+    const { container } = render(<Harness initial={grouped} initialOpen="pin:p1" />)
+    const picker = container.querySelector('input[type="color"]') as HTMLInputElement
+    expect(picker.value).toBe('#ef4444')
+    expect(picker.parentElement!.querySelector('[data-mixed-colors]')).toBeNull()
+    expect(picker.getAttribute('aria-describedby')).toBeNull()
+    expect(picker.title).toBe(picker.getAttribute('aria-label'))
+  })
+
   it('leaves a colour alone when the one shown is typed over it again', () => {
     // A red pin and a shape in red's hex: one colour, shown by its name.
     const same = { ...grouped, shapes_l0: [shape('s1', 0, { label: 'Margin', group_id: 'g1', stroke_color: '#ef4444' })] }
