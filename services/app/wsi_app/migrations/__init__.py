@@ -173,12 +173,16 @@ def _foreign_keys_enabled(conn: Connection) -> bool:
     return bool(conn.exec_driver_sql("PRAGMA foreign_keys").scalar())
 
 
-def _fk_violations(conn: Connection) -> Counter:
-    """The database's dangling foreign keys, as a multiset of
-    (table, rowid, parent). The constraint's number (fkid) is left out: a
-    rebuild may number a table's constraints afresh. Counted rather than
-    collected, so rows with no rowid (which all read as NULL) still count."""
-    rows = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+def _fk_violations(conn: Connection, table: Optional[str] = None) -> Counter:
+    """The database's dangling foreign keys (or those of one ``table``), as a
+    multiset of (table, rowid, parent). The constraint's number (fkid) is
+    left out: a rebuild may number a table's constraints afresh. Counted
+    rather than collected, so rows with no rowid (which all read as NULL)
+    still count."""
+    sql = "PRAGMA foreign_key_check"
+    if table is not None:
+        sql += '("' + table.replace('"', '""') + '")'
+    rows = conn.exec_driver_sql(sql).fetchall()
     return Counter((r[0], r[1], r[2]) for r in rows)
 
 
@@ -210,20 +214,35 @@ def _assert_no_fk_violations(conn: Connection, m: Migration, before: Counter) ->
 
 
 def _violations_before(conn: Connection, m: Migration) -> Counter:
-    """The violations the database holds as the step begins. A key the check
-    cannot read (one naming a parent column with no unique key: SQLite
-    answers "foreign key mismatch") leaves none recorded, so the check after
-    the step applies in full: a step written to repair that key can run, and
-    one that leaves it unreadable is refused as before."""
+    """The violations the database holds as the step begins.
+
+    A key the check cannot read (one naming a parent column with no unique
+    key: SQLite answers "foreign key mismatch") stops the whole check, so the
+    tables are then checked one at a time. Only the tables whose keys cannot
+    be read go unrecorded, and whatever the check after the step finds in
+    them counts as the step's: a step written to repair such a key can run
+    beside old dangling rows elsewhere, and one that leaves it unreadable is
+    refused as before."""
     try:
         return _fk_violations(conn)
     except DBAPIError as exc:
-        _logger.warning(
-            "schema migration %d: could not check foreign keys before the "
-            "step (%s); every violation after it counts as the step's",
-            m.version, exc.orig,
-        )
-        return Counter()
+        error = exc.orig
+    found: Counter = Counter()
+    unreadable: List[str] = []
+    names = conn.exec_driver_sql(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+    ).scalars().all()
+    for name in names:
+        try:
+            found += _fk_violations(conn, name)
+        except DBAPIError:
+            unreadable.append(name)
+    _logger.warning(
+        "schema migration %d: could not check foreign keys before the step "
+        "(%s) in %s; every violation found there after it counts as the step's",
+        m.version, error, ", ".join(unreadable) or "no table on its own",
+    )
+    return found
 
 
 def _run_step(engine: Engine, m: Migration) -> None:

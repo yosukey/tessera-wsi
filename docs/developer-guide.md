@@ -907,13 +907,15 @@ whole step back. One the database already held (a row an older build left
 pointing at a deleted parent) is logged as a warning and left as it is: it is
 no reason to refuse the upgrade, and the step did not cause it. If the check
 cannot run before the step (a key naming a parent column with no unique key:
-SQLite answers "foreign key mismatch"), that is logged too, and everything the
-check finds after the step counts as the step's. A migration can therefore rebuild a
+SQLite answers "foreign key mismatch"), the runner checks the tables one at a
+time and logs the ones it could not read; whatever the check finds in those
+after the step counts as the step's. A migration can therefore rebuild a
 table other tables reference — create `new_x`, copy, `DROP TABLE x`,
 `ALTER TABLE new_x RENAME TO x` — without `ON DELETE CASCADE` wiping the child
 rows (`db.py` turns enforcement on for every connection, so without this the
 `DROP` would cascade and commit silently). The step must leave every reference
-valid by the time it returns; don't issue `PRAGMA foreign_keys` yourself.
+it found valid still valid by the time it returns; don't issue
+`PRAGMA foreign_keys` yourself.
 
 `schema_version` also rides in backup manifests (`backup.py`) and slide-export
 bundles (`slide_transfer.py`): restore uses it for a schema-precise downgrade
