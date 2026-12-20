@@ -614,7 +614,12 @@ function GroupRowItem({
   const detailsId = React.useId()
   const name = groupName(t, row)
   const firstMember = row.members[0]
-  const color = firstMember.kind === 'pin' ? firstMember.item.color : firstMember.item.stroke_color
+  // Members in more than one colour show none (no swatch pressed, an empty
+  // hex box), so any colour picked or typed is given to all of them.
+  const firstShown = itemColor(firstMember).toLowerCase()
+  const color = row.members.every((m) => itemColor(m).toLowerCase() === firstShown)
+    ? (firstMember.kind === 'pin' ? firstMember.item.color : firstMember.item.stroke_color)
+    : ''
   return (
     <li
       data-annotation-key={row.key}
@@ -913,12 +918,7 @@ export function ColorControls({
     ? PIN_COLORS[color as keyof typeof PIN_COLORS]
     : color || ''
   const [hexDraft, setHexDraft] = React.useState<string>('')
-  // Whether a colour was typed since the box last showed the current one.
-  const typed = React.useRef(false)
-  React.useEffect(() => {
-    setHexDraft(shownHex)
-    typed.current = false
-  }, [shownHex])
+  React.useEffect(() => { setHexDraft(shownHex) }, [shownHex])
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -964,19 +964,14 @@ export function ColorControls({
         maxLength={32}
         placeholder="#rrggbb"
         aria-label={pickerLabel}
-        onChange={(e) => {
-          typed.current = true
-          setHexDraft(e.target.value)
-        }}
+        onChange={(e) => setHexDraft(e.target.value)}
         onBlur={() => {
-          // Only a colour typed here: passing through the box must not turn a
-          // named colour into its hex, nor give a group's members one colour.
-          // Typed, it applies even when it is the one shown (a group's first
-          // member's, which the others may not have).
-          if (!typed.current) return
-          typed.current = false
+          // Only a colour that differs from the one shown: passing through the
+          // box, or typing and then undoing, must not turn a named colour into
+          // its hex. (A group in mixed colours shows none, so any colour
+          // typed there is applied.)
           const next = hexDraft.trim()
-          if (isHexColor(next)) onChange(next)
+          if (isHexColor(next) && next.toLowerCase() !== shownHex.toLowerCase()) onChange(next)
         }}
         style={{ width: 96, fontSize: 12, fontFamily: 'monospace' }}
       />

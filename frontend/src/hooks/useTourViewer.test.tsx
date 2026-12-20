@@ -417,10 +417,42 @@ describe('useTourViewer canvas and list linkage', () => {
     expect(v.overlays).toHaveLength(drawn)
     rerender({ ...args, hoverKeys: [] })
     expect(marker().style.filter).toBe('')
-    // A redraw (an edit) keeps the glow on the hovered row.
-    rerender({ ...args, hoverKeys: ['pin:p1'], editState: { ...args.editState! } })
+    // A redraw (an edit of the annotations) keeps the glow on the hovered row.
+    rerender({ ...args, hoverKeys: ['pin:p1'], editState: { ...args.editState!, pins: [...args.editState!.pins] } })
     expect(v.overlays.length).toBeGreaterThan(drawn)
     expect(marker().style.filter).toContain('drop-shadow')
+  })
+
+  it('outlines the selected rows\' annotations without redrawing the step', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    const marker = () => [...v.overlays].reverse().find((el) => (el.textContent || '').includes('#1'))!
+    const drawn = v.overlays.length
+    expect(marker().style.outline).toBe('')
+    rerender({ ...args, highlightKeys: ['pin:p1'] })
+    expect(marker().style.outline).toContain('solid')
+    expect(v.overlays).toHaveLength(drawn)
+    rerender({ ...args, highlightKeys: [] })
+    expect(marker().style.outline).toBe('')
+    expect(marker().style.borderRadius).toBe('')
+    // A redraw keeps the outline on the selected row.
+    rerender({ ...args, highlightKeys: ['pin:p1'], editState: { ...args.editState!, pins: [...args.editState!.pins] } })
+    expect(v.overlays.length).toBeGreaterThan(drawn)
+    expect(marker().style.outline).toContain('solid')
+  })
+
+  it('redraws the step for its annotations, not for the rest of the edit', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    const drawn = v.overlays.length
+    // The step's label, description or view typed: nothing on the canvas changes.
+    rerender({ ...args, editState: { ...args.editState!, label: 'Renamed', description_md: 'More', fov_um_w: '60' } })
+    expect(v.overlays).toHaveLength(drawn)
+    // A pin moved: drawn again, where it now is.
+    const pins = args.editState!.pins.map((p) => ({ ...p, label: 'Moved' }))
+    rerender({ ...args, editState: { ...args.editState!, label: 'Renamed', pins } })
+    expect(v.overlays.length).toBeGreaterThan(drawn)
+    expect(v.overlays[v.overlays.length - 1].textContent).toContain('Moved')
   })
 })
 

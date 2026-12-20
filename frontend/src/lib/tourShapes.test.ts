@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_FREEHAND_POINTS,
   applyShapeLabelTransforms,
+  applyShapeLabelTransformsAll,
   capFreehandPoints,
   createShapeOverlay,
   findOverCapShape,
@@ -174,5 +175,74 @@ describe('shape badge placement', () => {
     expect(turned('line')).toEqual({ badge: ['-74.71px', '-4px'], label: ['0px', '-4px'] })
     // A rectangle fills its box: it goes by the turned box, as before.
     expect(turned('rect')).toEqual({ badge: ['-74.71px', '-74.71px'], label: ['0px', '-74.71px'] })
+  })
+
+  // The same, with a wide label in the middle of the shape.
+  function centred(kind: 'line' | 'rect') {
+    const overlay = createShapeOverlay(normalizeShape({
+      id: 's', kind, x: 0, y: 0, w: 100, h: 100, label: 'Invasion front', label_position: 'center',
+      points: kind === 'line' ? [{ x: 0, y: 100 }, { x: 100, y: 0 }] : [],
+    }), '#1')
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: 100 })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: 100 })
+    Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: 200 })
+    Object.defineProperty(overlay.labelEl!, 'offsetHeight', { value: 16 })
+    applyShapeLabelTransforms(overlay, 45)
+    return [overlay.badgeEl!.style.left, overlay.badgeEl!.style.top]
+  }
+
+  it('keeps the badge off a label across a thin shape', () => {
+    // Level on screen, the line's middle label reaches the badge's line: the
+    // badge goes left of it.
+    expect(centred('line')).toEqual(['-104px', '-4px'])
+    // Inside a tall shape the label is well below the badge.
+    expect(centred('rect')).toEqual(['-74.71px', '-74.71px'])
+  })
+
+  it('places many at once as it places each', () => {
+    const make = (kind: 'line' | 'rect', label_position: 'above' | 'center') => {
+      const overlay = createShapeOverlay(normalizeShape({
+        id: 's', kind, x: 0, y: 0, w: 100, h: 100, label: 'Invasion', label_position,
+        points: kind === 'line' ? [{ x: 0, y: 100 }, { x: 100, y: 0 }] : [],
+      }), '#1')
+      Object.defineProperty(overlay.root, 'offsetWidth', { value: 100 })
+      Object.defineProperty(overlay.root, 'offsetHeight', { value: 100, configurable: true })
+      Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: 120 })
+      Object.defineProperty(overlay.labelEl!, 'offsetHeight', { value: 16 })
+      return overlay
+    }
+    const kinds = [['line', 'above'], ['rect', 'center'], ['line', 'center'], ['rect', 'above']] as const
+    const one = kinds.map(([k, p]) => make(k, p))
+    one.forEach((o) => applyShapeLabelTransforms(o, 30))
+    const all = kinds.map(([k, p]) => make(k, p))
+    // Every size is read before any position is written (one layout, not one each).
+    let wroteBeforeRead = false
+    for (const o of all) {
+      Object.defineProperty(o.root, 'offsetHeight', {
+        get: () => {
+          if (all.some((x) => x.badgeEl!.style.left !== '')) wroteBeforeRead = true
+          return 100
+        },
+      })
+    }
+    applyShapeLabelTransformsAll(all, 30)
+    expect(wroteBeforeRead).toBe(false)
+    const placed = (o: typeof one[number]) => [o.labelRotator!.style.transform, o.labelEl!.style.cssText, o.badgeEl!.style.cssText]
+    expect(all.map(placed)).toEqual(one.map(placed))
+  })
+
+  it('places a line whose box is too small for its points by the box', () => {
+    // Not something the editor stores, but nothing must come out as NaN.
+    const overlay = createShapeOverlay(normalizeShape({
+      id: 's', kind: 'line', x: 0, y: 0, w: 5e-324, h: 100, label: 'Invasion',
+      points: [{ x: 0, y: 0 }, { x: 50, y: 100 }],
+    }), '#1')
+    expect(overlay.outline).toBeNull()
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: 10 })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: 100 })
+    applyShapeLabelTransforms(overlay, 30)
+    for (const v of [overlay.labelEl!.style.left, overlay.labelEl!.style.top, overlay.badgeEl!.style.left, overlay.badgeEl!.style.top]) {
+      expect(v).toMatch(/^-?\d+(\.\d+)?px$/)
+    }
   })
 })

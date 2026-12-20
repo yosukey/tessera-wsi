@@ -156,13 +156,15 @@ describe('AdminTourEditor step add / duplicate and the tour revision', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Duplicate' })[0])
     await screen.findByText('2. Step 3')
     expect(screen.queryByRole('textbox', { name: 'Label' })).toBeNull()
-    // Nothing is left open: Ctrl+S is the browser's again, and the steps are
-    // shown in full (the open one's neighbours fold to one line).
-    expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(true)
-    expect(screen.getAllByText(/^center=/)).toHaveLength(2)
     // Said beside the duplicate's own message, until a step is opened again.
+    await screen.findByText(/The step you were editing was deleted elsewhere/)
     expect(screen.getByText('Step duplicated')).toBeTruthy()
-    expect(screen.getByText(/The step you were editing was deleted elsewhere/)).toBeTruthy()
+    // Nothing is left open: Ctrl+S is the browser's again (once the effects of
+    // the close have run), and the steps are shown in full (the open one's
+    // neighbours fold to one line).
+    await waitFor(() => expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(true))
+    expect(api.adminUpdateStep).not.toHaveBeenCalled()
+    expect(screen.getAllByText(/^center=/)).toHaveLength(2)
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
     expect(screen.queryByText(/The step you were editing was deleted elsewhere/)).toBeNull()
   })

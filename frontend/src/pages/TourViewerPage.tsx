@@ -23,7 +23,7 @@ import {
 } from '../lib/api'
 import { logger } from '../lib/logger'
 import { applyGraphicCounterRotation, applyLabelCounterRotation, createPinOverlay, normalizePinShape, pinPlacement } from '../lib/tourPins'
-import { applyShapeLabelTransforms, createShapeOverlay, normalizeShape, type ShapeOverlay } from '../lib/tourShapes'
+import { applyShapeLabelTransformsAll, createShapeOverlay, normalizeShape, type ShapeOverlay } from '../lib/tourShapes'
 import { orderAnnotations } from '../lib/tourLayers'
 import { stepMpp, stepViewportBounds } from '../lib/tourStepView'
 import SafeMarkdown from '../components/SafeMarkdown'
@@ -375,7 +375,7 @@ export default function TourViewerPage() {
           const rot = v.viewport?.getRotation() || 0
           for (const el of labelRotatorsRef.current) applyLabelCounterRotation(el, rot)
           for (const { el, baseRot } of graphicRotatorsRef.current) applyGraphicCounterRotation(el, baseRot, rot)
-          for (const overlay of shapeOverlaysRef.current) applyShapeLabelTransforms(overlay, rot)
+          applyShapeLabelTransformsAll(shapeOverlaysRef.current, rot)
         })
       }
       v.addHandler('update-viewport', onViewportUpdate)
@@ -478,7 +478,11 @@ export default function TourViewerPage() {
         const shape = normalizePinShape(p.shape)
         const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label)
         const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
-        viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape) })
+        // A pin's size is fixed (its root has a set width and height; label
+        // and badge hang outside it): OSD need not measure it on every frame,
+        // a read that, between the other overlays' writes, forced a layout per
+        // pin per frame.
+        viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape), checkResize: false })
         overlayElsRef.current.push(overlay.root)
         if (overlay.labelRotator) labelRotatorsRef.current.push(overlay.labelRotator)
         if (overlay.graphicRotator) graphicRotatorsRef.current.push({ el: overlay.graphicRotator, baseRot: overlay.graphicBaseRotation })
@@ -497,7 +501,7 @@ export default function TourViewerPage() {
     const rot = viewer.viewport?.getRotation() || 0
     for (const el of labelRotatorsRef.current) applyLabelCounterRotation(el, rot)
     for (const { el, baseRot } of graphicRotatorsRef.current) applyGraphicCounterRotation(el, baseRot, rot)
-    for (const overlay of shapeOverlaysRef.current) applyShapeLabelTransforms(overlay, rot)
+    applyShapeLabelTransformsAll(shapeOverlaysRef.current, rot)
   }, [slide, steps, currentIdx, showAnnotations, osdGen])
 
   // Keep the URL's ?step in sync with the current step so the address bar is

@@ -13,7 +13,7 @@ import {
 } from '../lib/tourPins'
 import {
   DEFAULT_FILL_OPACITY,
-  applyShapeLabelTransforms,
+  applyShapeLabelTransformsAll,
   createShapeOverlay,
   freehandBounds,
   freehandStroke,
@@ -192,6 +192,14 @@ export function useTourViewer({
   const annotationElsRef = useRef(new Map<string, HTMLElement>())
   const pickableRef = useRef(false)
   const hoverKeysRef = useRef<readonly string[]>([])
+  const highlightKeysRef = useRef<readonly string[]>([])
+  // Whether the step on screen is the one being edited (its badges, glow and
+  // highlight show only then).
+  const indexShownRef = useRef(false)
+  // The overlays now glowing / outlined, so a change touches only those that
+  // change rather than every annotation of the step.
+  const glowingRef = useRef(new Map<string, HTMLElement>())
+  const outlinedRef = useRef(new Map<string, HTMLElement>())
 
   const [addingPin, setAddingPinState] = useState(false)
   const [addingShape, setAddingShapeState] = useState<ShapeKind | null>(null)
@@ -327,14 +335,62 @@ export function useTourViewer({
     graphicRotatorsRef.current = []
     shapeOverlaysRef.current = []
     annotationElsRef.current = new Map()
+    glowingRef.current = new Map()
+    outlinedRef.current = new Map()
+  }
+
+  // Bring a style to the overlays of `keys`, and take it off the others that
+  // have it (`marked`). Only the overlays that change are touched.
+  function markOverlays(
+    marked: Map<string, HTMLElement>,
+    keys: Iterable<string>,
+    put: (el: HTMLElement, key: string) => void,
+    take: (el: HTMLElement, key: string) => void,
+  ) {
+    const want = new Set(keys)
+    marked.forEach((el, key) => {
+      if (want.has(key) && annotationElsRef.current.get(key) === el) return
+      take(el, key)
+      marked.delete(key)
+    })
+    want.forEach((key) => {
+      const el = annotationElsRef.current.get(key)
+      if (!el || marked.get(key) === el) return
+      put(el, key)
+      marked.set(key, el)
+    })
   }
 
   // Make the rows under the pointer glow (see HOVER_FILTER), and only them.
   function applyHover() {
-    const hovered = new Set(hoverKeysRef.current)
-    annotationElsRef.current.forEach((el, key) => {
-      el.style.filter = hovered.has(key) ? HOVER_FILTER : ''
-    })
+    markOverlays(
+      glowingRef.current,
+      indexShownRef.current ? hoverKeysRef.current : [],
+      (el) => { el.style.filter = HOVER_FILTER },
+      (el) => { el.style.filter = '' },
+    )
+  }
+
+  // Outline the selected rows' annotations, and only them.
+  function applyHighlight() {
+    markOverlays(
+      outlinedRef.current,
+      indexShownRef.current ? highlightKeysRef.current : [],
+      (el, key) => {
+        el.style.outline = HIGHLIGHT_OUTLINE
+        if (key.startsWith('pin:')) {
+          el.style.outlineOffset = '3px'
+          el.style.borderRadius = '4px'
+        } else {
+          el.style.outlineOffset = '4px'
+        }
+      },
+      (el, key) => {
+        el.style.outline = ''
+        el.style.outlineOffset = ''
+        if (key.startsWith('pin:')) el.style.borderRadius = ''
+      },
+    )
   }
 
   // Counter-rotate every pin label so it stays horizontal regardless of
@@ -351,18 +407,16 @@ export function useTourViewer({
     for (const { el, baseRot } of graphicRotatorsRef.current) {
       applyGraphicCounterRotation(el, baseRot, rot)
     }
-    for (const overlay of shapeOverlaysRef.current) {
-      applyShapeLabelTransforms(overlay, rot)
-    }
+    applyShapeLabelTransformsAll(shapeOverlaysRef.current, rot)
   }
 
   function renderStepAnnotations(
     step: Step | null,
     localEdit?: EditState | null,
-    highlighted: ReadonlySet<string> = new Set(),
     openGroup: string | null = null,
   ) {
     const viewer = osdRef.current
+    indexShownRef.current = false
     if (!viewer) return
     // Clear first, unconditionally: when the selected step becomes null (e.g.
     // the admin deletes the currently-selected step) the caller re-runs this
@@ -375,6 +429,7 @@ export function useTourViewer({
     // step, since that's when the side list exists to cross-reference. The
     // number is the annotation's row in that list (lib/tourAnnotationList).
     const showIndex = !!localEdit
+    indexShownRef.current = showIndex
     const pins = localEdit ? localEdit.pins : stepPins(step)
     const shapes = localEdit ? localEdit.shapes_l0 : (step.shapes_l0 || []).map(normalizeShape)
     const numbers = showIndex ? annotationNumbers(pins, shapes, openGroup) : null
@@ -392,13 +447,12 @@ export function useTourViewer({
         const p = entry.item
         const shape = normalizePinShape(p.shape)
         const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label, badge)
-        if (showIndex && highlighted.has(key)) {
-          overlay.root.style.outline = HIGHLIGHT_OUTLINE
-          overlay.root.style.outlineOffset = '3px'
-          overlay.root.style.borderRadius = '4px'
-        }
         const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
-        viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape) })
+        // A pin's size is fixed (its root has a set width and height; label
+        // and badge hang outside it): OSD need not measure it on every frame,
+        // a read that, between the other overlays' writes, forced a layout per
+        // pin per frame.
+        viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape), checkResize: false })
         overlayElsRef.current.push(overlay.root)
         annotationElsRef.current.set(key, overlay.root)
         if (overlay.labelRotator) labelRotatorsRef.current.push(overlay.labelRotator)
@@ -406,10 +460,6 @@ export function useTourViewer({
       } else {
         const sh = entry.item
         const overlay = createShapeOverlay(sh, badge)
-        if (showIndex && highlighted.has(key)) {
-          overlay.root.style.outline = HIGHLIGHT_OUTLINE
-          overlay.root.style.outlineOffset = '4px'
-        }
         const vp = viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(sh.x, sh.y, sh.w, sh.h))
         viewer.addOverlay({ element: overlay.root, location: vp })
         overlayElsRef.current.push(overlay.root)
@@ -438,7 +488,8 @@ export function useTourViewer({
     }
 
     applyAllLabelCounterRotations()
-    if (showIndex) applyHover()
+    applyHover()
+    applyHighlight()
   }
 
   // Turn a press point + current pointer into the shape's bounding box.
@@ -848,32 +899,39 @@ export function useTourViewer({
     return () => { try { detach() } catch {} }
   }, [slide?.mpp_x, slide?.mpp_y, tour?.slide_id, osdGen])
 
-  // Re-render committed annotations whenever the selected step / edit
-  // changes, or when OSD finishes loading (osdGen bump) so a race between
-  // step selection and tile-source open doesn't leave the canvas
-  // annotation-free. The in-progress draft is handled by the next effect
-  // so a freehand drag doesn't churn through every committed overlay.
+  // The selection's outline and the pointer's glow follow the list without
+  // redrawing the step. (Before the redraw below, so that one, when both
+  // change at once, already outlines what is selected.)
   useEffect(() => {
-    // Only feed the draft editState when the step on screen IS the step being
-    // edited. Peeking at another step (selectedStep != editingStep) must draw
-    // that step's committed pins/shapes, not the edited step's uncommitted draft.
-    const editing = selectedStep?.id === editingStep?.id ? editState : null
-    pickableRef.current = !!selectedStep && !!editing
-    renderStepAnnotations(
-      selectedStep,
-      editing,
-      new Set(highlightKeys),
-      selectedStep?.id === editingStep?.id ? openGroupId : null,
-    )
+    highlightKeysRef.current = highlightKeys
+    applyHighlight()
     // Keyed on the joined keys: callers pass a fresh array every render.
-  }, [selectedStep, editState, editingStep, osdGen, highlightKeys.join('|'), openGroupId])
-
-  // The glow follows the pointer over the list without redrawing the step.
+  }, [highlightKeys.join('|')])
   useEffect(() => {
     hoverKeysRef.current = hoverKeys
     applyHover()
     // Keyed on the joined keys: callers pass a fresh array every render.
   }, [hoverKeys.join('|')])
+
+  // Re-render committed annotations whenever the selected step or its
+  // annotations change, or when OSD finishes loading (osdGen bump) so a race
+  // between step selection and tile-source open doesn't leave the canvas
+  // annotation-free. The in-progress draft is handled by the next effect
+  // so a freehand drag doesn't churn through every committed overlay.
+  // Only feed the draft editState when the step on screen IS the step being
+  // edited. Peeking at another step (selectedStep != editingStep) must draw
+  // that step's committed pins/shapes, not the edited step's uncommitted draft.
+  const shownEdit = selectedStep?.id === editingStep?.id ? editState : null
+  useEffect(() => {
+    pickableRef.current = !!selectedStep && !!shownEdit
+    renderStepAnnotations(
+      selectedStep,
+      shownEdit,
+      shownEdit ? openGroupId : null,
+    )
+    // Keyed on the annotations alone (all the canvas draws of the edit), so
+    // typing a step's label or description doesn't redraw the step.
+  }, [selectedStep, editingStep, osdGen, !!shownEdit, shownEdit?.pins, shownEdit?.shapes_l0, openGroupId])
 
   // Manage the single draft overlay independently of the committed render
   // path. Runs on every draftShape mutation (at most once per animation

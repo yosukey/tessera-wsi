@@ -250,31 +250,43 @@ describe('TourAnnotationList groups', () => {
     expect(screen.getByRole('button', { name: 'Green' }).getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('leaves the colours alone when the hex box is only passed through', () => {
+  it('shows no colour for a group in mixed colours, and gives every member one typed there', () => {
     render(<Harness initial={grouped} initialOpen="group:g1" />)
-    // Members in red and blue; the box shows the first one's hex.
+    // Members in red and blue: no swatch is pressed, and the box is empty.
     expect(screen.getByTestId('colors').textContent).toBe('red red blue')
-    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0]
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0] as HTMLInputElement
+    expect(box.value).toBe('')
+    expect(screen.getByRole('button', { name: 'Red' }).getAttribute('aria-pressed')).toBe('false')
     fireEvent.focus(box)
     fireEvent.blur(box)
     expect(screen.getByTestId('colors').textContent).toBe('red red blue')
-    // A colour typed there is given to every member.
-    fireEvent.change(box, { target: { value: '#123456' } })
-    fireEvent.blur(box)
-    expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')
-  })
-
-  it('gives every member the colour shown, once it is typed', () => {
-    // The box shows the first member's colour, which the other lacks.
-    const mixed = { ...grouped, shapes_l0: [shape('s1', 0, { label: 'Margin', group_id: 'g1', stroke_color: '#123456' })] }
-    render(<Harness initial={mixed} initialOpen="group:g1" />)
-    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0] as HTMLInputElement
-    expect(box.value).toBe('#ef4444')
-    // Typed over: cleared, then the same colour again.
+    // Typed and then undone: still nothing to apply.
+    fireEvent.change(box, { target: { value: '#1' } })
     fireEvent.change(box, { target: { value: '' } })
+    fireEvent.blur(box)
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+    // Even the first member's colour is given to all, once typed.
     fireEvent.change(box, { target: { value: '#ef4444' } })
     fireEvent.blur(box)
     expect(screen.getByTestId('colors').textContent).toBe('red #ef4444 #ef4444')
+    expect(box.value).toBe('#ef4444')
+  })
+
+  it('leaves a colour alone when the one shown is typed over it again', () => {
+    // A red pin and a shape in red's hex: one colour, shown by its name.
+    const same = { ...grouped, shapes_l0: [shape('s1', 0, { label: 'Margin', group_id: 'g1', stroke_color: '#ef4444' })] }
+    render(<Harness initial={same} initialOpen="group:g1" />)
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0] as HTMLInputElement
+    expect(box.value).toBe('#ef4444')
+    expect(screen.getByRole('button', { name: 'Red' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.change(box, { target: { value: '#ef444' } })
+    fireEvent.change(box, { target: { value: '#ef4444' } })
+    fireEvent.blur(box)
+    expect(screen.getByTestId('colors').textContent).toBe('red red #ef4444')
+    // A different one is applied.
+    fireEvent.change(box, { target: { value: '#123456' } })
+    fireEvent.blur(box)
+    expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')
   })
 
   it('arms "draw into this group" and shows it until done', () => {

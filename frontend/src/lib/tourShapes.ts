@@ -387,12 +387,15 @@ export function createShapeOverlay(shape: Shape, index: number | string | null =
   if (badgeEl) rotator.appendChild(badgeEl)
   root.appendChild(rotator)
   const points = Array.isArray(shape.points) ? shape.points : []
-  const outline = (kind === 'line' || kind === 'bracket') && points.length >= 2
+  let outline: ShapePoint[] | null = (kind === 'line' || kind === 'bracket') && points.length >= 2
     ? points.map((p) => ({
       x: shape.w > 0 ? (p.x - shape.x) / shape.w : 0.5,
       y: shape.h > 0 ? (p.y - shape.y) / shape.h : 0.5,
     }))
     : null
+  // A box too small for its points (stored data the editor never makes)
+  // gives no usable fractions: place by the box instead.
+  if (outline && !outline.every((f) => Number.isFinite(f.x) && Number.isFinite(f.y))) outline = null
   return { root, labelRotator: rotator, labelEl, labelPosition, badgeEl, outline }
 }
 
@@ -429,27 +432,31 @@ function px(v: number): string {
 // Pixel gap between the rotated AABB edge and the label/badge.
 const SHAPE_LABEL_PAD = 4
 
-// Update the label rotator and its children to track the shape's rotated
-// axis-aligned bounding box in screen pixels. Called after render and on
-// every viewport update (rotate / zoom) so labels stay horizontal at the
-// correct screen-top / screen-bottom of the rotated shape.
-export function applyShapeLabelTransforms(
-  overlay: ShapeOverlay,
-  viewportRotationDeg: number,
-): void {
-  const rotator = overlay.labelRotator
-  if (!rotator) return
+// What placing a shape's label and badge reads from the page. Each read can
+// force a layout once anything has been written, so a batch reads every
+// overlay's before it writes any (applyShapeLabelTransformsAll).
+type ShapeLabelMeasure = { W: number; H: number; labelW: number; labelH: number }
+
+function measureShapeLabel(overlay: ShapeOverlay): ShapeLabelMeasure | null {
+  if (!overlay.labelRotator) return null
   const W = overlay.root.offsetWidth
   const H = overlay.root.offsetHeight
   // OSD may not have sized the overlay yet on first paint; bail and rely on
   // the next 'update-viewport' tick to re-run with valid dimensions.
-  if (W === 0 && H === 0) return
+  if (W === 0 && H === 0) return null
+  const labelW = overlay.labelEl ? overlay.labelEl.offsetWidth : 0
+  const labelH = overlay.labelEl ? overlay.labelEl.offsetHeight : 0
+  return { W, H, labelW, labelH }
+}
 
+function placeShapeLabel(overlay: ShapeOverlay, m: ShapeLabelMeasure, viewportRotationDeg: number): void {
+  const rotator = overlay.labelRotator
+  if (!rotator) return
   const theta = normalizeRotationDeg(viewportRotationDeg)
   rotator.style.transform = theta === 0 ? '' : `rotate(${-theta}deg)`
 
   const rad = (theta * Math.PI) / 180
-  const ext = screenExtent(overlay, W, H, rad)
+  const ext = screenExtent(overlay, m.W, m.H, rad)
   const cx = (ext.left + ext.right) / 2
   const cy = (ext.top + ext.bottom) / 2
 
@@ -470,16 +477,46 @@ export function applyShapeLabelTransforms(
 
   if (overlay.badgeEl) {
     const el = overlay.badgeEl
+    const badgeBottom = ext.top - SHAPE_LABEL_PAD
     let right = ext.left - SHAPE_LABEL_PAD
-    // A label above a narrow shape (a bracket's spine, a short stroke) is
-    // wider than it and would run under the badge: keep the badge left of it.
-    if (overlay.labelEl && overlay.labelPosition === 'above') {
-      right = Math.min(right, cx - overlay.labelEl.offsetWidth / 2 - SHAPE_LABEL_PAD)
+    // A label wider than the shape (a bracket's spine, a short stroke, a
+    // level line) would run under the badge: above the shape, or in its
+    // middle when the shape is too thin for the label to clear the badge's
+    // line. Keep the badge left of it.
+    const besideBadge = overlay.labelPosition === 'above'
+      || (overlay.labelPosition === 'center' && cy - m.labelH / 2 < badgeBottom)
+    if (overlay.labelEl && besideBadge) {
+      right = Math.min(right, cx - m.labelW / 2 - SHAPE_LABEL_PAD)
     }
     el.style.left = px(right)
-    el.style.top = px(ext.top - SHAPE_LABEL_PAD)
+    el.style.top = px(badgeBottom)
     el.style.transform = 'translate(-100%, -100%)'
   }
+}
+
+// Update the label rotator and its children to track the shape's rotated
+// axis-aligned bounding box in screen pixels. Called after render and on
+// every viewport update (rotate / zoom) so labels stay horizontal at the
+// correct screen-top / screen-bottom of the rotated shape.
+export function applyShapeLabelTransforms(
+  overlay: ShapeOverlay,
+  viewportRotationDeg: number,
+): void {
+  const m = measureShapeLabel(overlay)
+  if (m) placeShapeLabel(overlay, m, viewportRotationDeg)
+}
+
+// The same for many overlays at once: every read first, then every write,
+// so a step's thousand shapes cost one layout rather than one each.
+export function applyShapeLabelTransformsAll(
+  overlays: readonly ShapeOverlay[],
+  viewportRotationDeg: number,
+): void {
+  const measures = overlays.map(measureShapeLabel)
+  overlays.forEach((overlay, i) => {
+    const m = measures[i]
+    if (m) placeShapeLabel(overlay, m, viewportRotationDeg)
+  })
 }
 
 function pointsToSvgPath(points: ShapePoint[], closed: boolean, smooth: boolean): string {
