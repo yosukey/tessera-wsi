@@ -973,8 +973,12 @@ export function ColorControls({
         placeholder="#rrggbb"
         aria-label={pickerLabel}
         onChange={(e) => setHexDraft(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) applyHexDraft() }}
+        // Not the Enter that commits an IME composition (keyCode 229 is how
+        // browsers that leave isComposing unset mark it).
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) applyHexDraft() }}
         onBlur={applyHexDraft}
+        // Ctrl+S lets it apply what was typed before saving (AdminTourEditor).
+        data-commit-on-blur=""
         style={{ width: 96, fontSize: 12, fontFamily: 'monospace' }}
       />
     </div>

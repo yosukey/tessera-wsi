@@ -355,6 +355,25 @@ describe('AdminTourEditor save bar', () => {
     expect(document.activeElement).toBe(box)
   })
 
+  it('does not take focus off an ordinary field on Ctrl+S', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    api.adminUpdateStep.mockRejectedValue(new Error('offline'))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const label = screen.getByRole('textbox', { name: 'Label' })
+    label.focus()
+    fireEvent.change(label, { target: { value: 'A long label typed to its end' } })
+    // A blur would scroll a long value back to its start, hiding the caret.
+    const blurred = vi.fn()
+    label.addEventListener('blur', blurred)
+    expect(fireEvent.keyDown(label, { key: 's', ctrlKey: true })).toBe(false)
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    expect(api.adminUpdateStep.mock.calls[0][2]).toMatchObject({ label: 'A long label typed to its end' })
+    expect(blurred).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(label)
+  })
+
   it('brings a blank label into view when Save is pressed', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [{ ...step(1, 1), label: '' }]))
     mount()

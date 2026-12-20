@@ -310,8 +310,10 @@ describe('TourAnnotationList groups', () => {
     expect(screen.getByTestId('colors').textContent).toBe('red red blue')
     fireEvent.change(box, { target: { value: '#123456' } })
     fireEvent.keyDown(box, { key: 'a' })
-    // Enter that only confirms an input method's text applies nothing yet.
+    // Enter that only confirms an input method's text applies nothing yet,
+    // however the browser marks it.
     fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 })
     expect(screen.getByTestId('colors').textContent).toBe('red red blue')
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')

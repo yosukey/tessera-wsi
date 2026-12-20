@@ -894,11 +894,13 @@ export default function AdminTourEditor() {
       // The metadata dialog sits over the step; its changes are its own. A
       // held key saves once.
       if (metadataOpen || e.repeat) return
-      // A field that applies its value as focus leaves it (a colour typed as
-      // a code) has not yet when the keys are pressed in it: let it, then
-      // save what it applied. Focus goes back where it was.
+      // A field that applies its value as focus leaves it (marked
+      // data-commit-on-blur: a colour typed as a code) has not yet when the
+      // keys are pressed in it: let it, then save what it applied. Focus goes
+      // back to it. Other fields are left alone: a blur would scroll a long
+      // single-line value back to its start.
       const focused = document.activeElement
-      if (focused instanceof HTMLElement && focused !== document.body) {
+      if (focused instanceof HTMLElement && focused.matches('[data-commit-on-blur]')) {
         flushSync(() => focused.blur())
         focused.focus({ preventScroll: true })
       }
