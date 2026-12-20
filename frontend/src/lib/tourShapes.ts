@@ -432,7 +432,13 @@ export function applyShapeLabelTransforms(
 
   if (overlay.badgeEl) {
     const el = overlay.badgeEl
-    el.style.left = `${-(hwRot + SHAPE_LABEL_PAD)}px`
+    let right = -(hwRot + SHAPE_LABEL_PAD)
+    // A label above a narrow shape (a bracket's spine, a short stroke) is
+    // wider than it and would run under the badge: keep the badge left of it.
+    if (overlay.labelEl && overlay.labelPosition === 'above') {
+      right = Math.min(right, -(overlay.labelEl.offsetWidth / 2 + SHAPE_LABEL_PAD))
+    }
+    el.style.left = `${right}px`
     el.style.top = `${-(hhRot + SHAPE_LABEL_PAD)}px`
     el.style.transform = 'translate(-100%, -100%)'
   }

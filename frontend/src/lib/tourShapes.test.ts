@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_FREEHAND_POINTS,
+  applyShapeLabelTransforms,
   capFreehandPoints,
   createShapeOverlay,
   findOverCapShape,
@@ -130,5 +131,27 @@ describe('line and bracket shapes', () => {
     expect(path.getAttribute('fill')).toBe('none')
     const line = createShapeOverlay(normalizeShape({ ...bracket, kind: 'line', points: bracket.points.slice(1, 3) }), null)
     expect(line.root.querySelector('path')!.getAttribute('d')).toBe('M 0 0 L 0 400')
+  })
+})
+
+describe('shape badge placement', () => {
+  // jsdom lays nothing out: give the overlay and its label their sizes.
+  function sized(w: number, h: number, labelWidth: number, label_position: 'above' | 'below') {
+    const overlay = createShapeOverlay(normalizeShape({ id: 's', x: 0, y: 0, w: 10, h: 10, label: 'Invasion', label_position }), '#1')
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: w })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: h })
+    Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: labelWidth })
+    applyShapeLabelTransforms(overlay, 0)
+    return overlay.badgeEl!.style.left
+  }
+
+  it('sits at the shape\'s top-left corner', () => {
+    expect(sized(200, 100, 60, 'above')).toBe('-104px')
+  })
+
+  it('stays clear of a label wider than the shape above it', () => {
+    expect(sized(20, 300, 80, 'above')).toBe('-44px')
+    // A label below is out of its way.
+    expect(sized(20, 300, 80, 'below')).toBe('-14px')
   })
 })

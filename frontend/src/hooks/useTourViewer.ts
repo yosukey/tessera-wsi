@@ -57,8 +57,10 @@ interface Args {
   onPickAnnotation?: (key: string, additive: boolean) => void
 }
 
-// The box drawn around the open group's members.
-const GROUP_OUTLINE = '2px dashed #059669'
+// The box drawn around the open group's members: dotted, in the editor's
+// accent, so it reads as a frame of the editor rather than a dashed rectangle
+// annotation (rectangles and circles are dashed, in their own colour).
+const GROUP_OUTLINE = '2px dotted #4f46e5'
 
 // A line's two ends, or a bracket's four corners, for a drag from `start` to
 // `cur`; Shift (`snap`) holds the drag to 45° steps.
