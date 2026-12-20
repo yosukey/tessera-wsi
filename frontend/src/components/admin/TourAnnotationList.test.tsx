@@ -25,6 +25,7 @@ const base: EditState = {
 function Harness({
   initial = base, hasNext = true, onCopyToNext = () => {}, initialOpen = null as string | null,
   addingShape = null as ShapeKind | null,
+  onHoverKey = undefined as undefined | ((key: string | null) => void),
 }) {
   const [editState, setEditState] = useState(initial)
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
@@ -52,6 +53,7 @@ function Harness({
         setDrawIntoGroup={setDrawIntoGroup}
         pixelSize={{ x: 0.25, y: 0.25 }}
         lengthEstimated={false}
+        onHoverKey={onHoverKey}
       />
       <span data-testid="counts">{`${editState.pins.length}/${editState.shapes_l0.length}`}</span>
       <span data-testid="groups">
@@ -304,5 +306,46 @@ describe('TourAnnotationList lines and brackets', () => {
     expect(flipped[3]).toEqual({ x: -100, y: 400 })
     // The arm length holds across a flip.
     expect((screen.getByRole('slider', { name: /Arm length/ }) as HTMLInputElement).value).toBe('25')
+  })
+})
+
+describe('TourAnnotationList and the canvas', () => {
+  it('reports the row under the pointer, a member within its group', () => {
+    const onHoverKey = vi.fn()
+    render(<Harness initial={grouped} initialOpen="group:g1" onHoverKey={onHoverKey} />)
+    const groupRow = screen.getByRole('list', { name: 'Annotations' }).children[0] as HTMLElement
+    fireEvent.mouseEnter(groupRow)
+    expect(onHoverKey).toHaveBeenLastCalledWith('group:g1')
+    const member = within(screen.getByRole('list', { name: `Members of ${GROUP_NAME}` })).getAllByRole('listitem')[1]
+    // Moving between the group's own line and a member's (React tells enter
+    // from leave by the mouseout of the element left).
+    const groupLine = groupRow.firstElementChild!
+    fireEvent.mouseOut(groupLine, { relatedTarget: member })
+    expect(onHoverKey).toHaveBeenLastCalledWith('shape:s1')
+    fireEvent.mouseOut(member, { relatedTarget: groupLine })
+    expect(onHoverKey).toHaveBeenLastCalledWith('group:g1')
+    fireEvent.mouseLeave(groupRow)
+    expect(onHoverKey).toHaveBeenLastCalledWith(null)
+  })
+
+  it('lets go of the hover when the list goes away', () => {
+    const onHoverKey = vi.fn()
+    const view = render(<Harness onHoverKey={onHoverKey} />)
+    fireEvent.mouseEnter(rows()[0])
+    view.unmount()
+    expect(onHoverKey).toHaveBeenLastCalledWith(null)
+  })
+
+  it('brings the row opened from elsewhere into view', () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      render(<Harness initialOpen="shape:s1" />)
+      expect(scrolled).toHaveLength(1)
+      expect(scrolled[0].textContent).toContain('Margin')
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 })

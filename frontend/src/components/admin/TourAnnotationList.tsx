@@ -82,6 +82,9 @@ export interface AnnotationListProps {
   // estimated when the slide records no pixel size.
   pixelSize: PixelSize
   lengthEstimated: boolean
+  // The row under the pointer (a row key, or a group member's key), or null
+  // once it leaves: the canvas makes that annotation glow.
+  onHoverKey?: (key: string | null) => void
 }
 
 // Accept CSS hex literals in 3/4/6/8 digit forms; the 4/8 digit forms
@@ -165,8 +168,24 @@ export default function TourAnnotationList({
   setDrawIntoGroup,
   pixelSize,
   lengthEstimated,
+  onHoverKey,
 }: AnnotationListProps) {
   const { t } = useI18n()
+  const listRef = React.useRef<HTMLUListElement>(null)
+  const onHoverRef = React.useRef(onHoverKey)
+  onHoverRef.current = onHoverKey
+  const hover = React.useCallback((key: string | null) => onHoverRef.current?.(key), [])
+  // A row that leaves (deleted, or the list folded away) under the pointer
+  // gets no mouseleave: let go of the glow with the list.
+  React.useEffect(() => () => hover(null), [hover])
+  // Bring the open row into view: one opened from the canvas, or a new
+  // annotation's, may be far down the list.
+  React.useEffect(() => {
+    if (!openKey || !listRef.current) return
+    const el = Array.from(listRef.current.querySelectorAll<HTMLElement>('[data-annotation-key]'))
+      .find((li) => li.dataset.annotationKey === openKey)
+    el?.scrollIntoView?.({ block: 'nearest' })
+  }, [openKey])
   const pins = editState.pins
   const shapes = editState.shapes_l0 || []
   const rows = annotationRows(pins, shapes)
@@ -330,6 +349,7 @@ export default function TourAnnotationList({
         <div style={{ fontSize: 12, opacity: 0.6, marginTop: 8 }}>{t('adminTour.annot.empty')}</div>
       ) : (
         <ul
+          ref={listRef}
           aria-label={t('adminTour.section.annotations')}
           style={{ listStyle: 'none', margin: '8px 0 0', padding: 0, border: '1px solid var(--color-border)', borderRadius: 8, overflow: 'hidden' }}
         >
@@ -343,6 +363,7 @@ export default function TourAnnotationList({
               isBottom: i === rows.length - 1,
               onToggleSelected: () => toggleSelected(row.key),
               onMove: (m: LayerMove) => moveRow(row.key, m),
+              onHover: hover,
             }
             if (row.kind === 'group') {
               const open = openKey === row.key || row.members.some((m) => m.key === openKey)
@@ -399,6 +420,9 @@ export default function TourAnnotationList({
           })}
         </ul>
       )}
+      {rows.length > 0 && (
+        <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>{t('adminTour.annot.canvasHint')}</div>
+      )}
     </div>
   )
 }
@@ -445,7 +469,11 @@ type RowCommon = {
   isBottom: boolean
   onToggleSelected: () => void
   onMove: (m: LayerMove) => void
+  onHover: (key: string | null) => void
 }
+
+// Scrolled to with room for the sticky save bar below the list.
+const rowScrollMargins: React.CSSProperties = { scrollMarginTop: 8, scrollMarginBottom: 72 }
 
 type DetailProps = {
   updatePin: (id: string, patch: Partial<PinItem>) => void
@@ -498,7 +526,7 @@ function ItemDetails({ t, row, updatePin, updateShape, pixelSize, lengthEstimate
 
 function AnnotationRowItem({
   t, row, first, selected, open, hasNext, isTop, isBottom,
-  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, ...details
+  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, onHover, ...details
 }: RowCommon & DetailProps & {
   row: ItemRow
   open: boolean
@@ -508,7 +536,12 @@ function AnnotationRowItem({
 }) {
   const detailsId = React.useId()
   return (
-    <li style={rowStyle(first, selected, open)}>
+    <li
+      data-annotation-key={row.key}
+      style={{ ...rowStyle(first, selected, open), ...rowScrollMargins }}
+      onMouseEnter={() => onHover(row.key)}
+      onMouseLeave={() => onHover(null)}
+    >
       <div style={rowLineStyle}>
         <input
           type="checkbox"
@@ -556,7 +589,7 @@ function AnnotationRowItem({
 function GroupRowItem({
   t, row, first, selected, open, hasNext, isTop, isBottom, openKey, setOpenKey, drawingInto,
   onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, onUngroup, onRecolor, onDrawInto,
-  onLeave, onDeleteMember, onCopyMemberToNext, ...details
+  onLeave, onDeleteMember, onCopyMemberToNext, onHover, ...details
 }: RowCommon & DetailProps & {
   row: GroupRow
   open: boolean
@@ -578,7 +611,12 @@ function GroupRowItem({
   const firstMember = row.members[0]
   const color = firstMember.kind === 'pin' ? firstMember.item.color : firstMember.item.stroke_color
   return (
-    <li style={rowStyle(first, selected, open)}>
+    <li
+      data-annotation-key={row.key}
+      style={{ ...rowStyle(first, selected, open), ...rowScrollMargins }}
+      onMouseEnter={() => onHover(row.key)}
+      onMouseLeave={() => onHover(null)}
+    >
       <div style={rowLineStyle}>
         <input
           type="checkbox"
@@ -651,6 +689,8 @@ function GroupRowItem({
                 onLeave={() => onLeave(member)}
                 onDelete={() => onDeleteMember(member)}
                 onCopyToNext={() => onCopyMemberToNext(member)}
+                // Back on the group's own part of the row: the whole group.
+                onHover={(key) => onHover(key ?? row.key)}
                 {...details}
               />
             ))}
@@ -662,7 +702,7 @@ function GroupRowItem({
 }
 
 function MemberRowItem({
-  t, row, first, open, hasNext, onToggleOpen, onLeave, onDelete, onCopyToNext, ...details
+  t, row, first, open, hasNext, onToggleOpen, onLeave, onDelete, onCopyToNext, onHover, ...details
 }: DetailProps & {
   t: T
   row: ItemRow
@@ -673,10 +713,16 @@ function MemberRowItem({
   onLeave: () => void
   onDelete: () => void
   onCopyToNext: () => void
+  onHover: (key: string | null) => void
 }) {
   const detailsId = React.useId()
   return (
-    <li style={{ borderTop: first ? 'none' : '1px solid var(--color-border)' }}>
+    <li
+      data-annotation-key={row.key}
+      style={{ borderTop: first ? 'none' : '1px solid var(--color-border)', ...rowScrollMargins }}
+      onMouseEnter={() => onHover(row.key)}
+      onMouseLeave={() => onHover(null)}
+    >
       <div style={{ ...rowLineStyle, minHeight: 30 }}>
         <IndexBadge label={row.number} bgColor={itemColor(row)} />
         <button type="button" onClick={onToggleOpen} aria-expanded={open} aria-controls={detailsId} style={toggleStyle}>

@@ -17,7 +17,11 @@ const editState: EditState = {
 }
 
 function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>> = {}) {
-  render(
+  return render(formElement(props))
+}
+
+function formElement(props: Partial<React.ComponentProps<typeof TourStepEditForm>> = {}) {
+  return (
     <I18nProvider>
       <TourStepEditForm
         editState={editState}
@@ -43,7 +47,7 @@ function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>
         lengthEstimated={false}
         {...props}
       />
-    </I18nProvider>,
+    </I18nProvider>
   )
 }
 
@@ -133,6 +137,30 @@ describe('TourStepEditForm folding', () => {
     renderForm()
     expect(screen.getByRole('button', { name: 'Description' }).getAttribute('aria-expanded')).toBe('false')
     expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('unfolds the annotations when one of them is picked on the canvas', () => {
+    const withPin: EditState = {
+      ...editState,
+      pins: [{ id: 'p1', x: 1, y: 1, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: '' }],
+    }
+    const { rerender } = renderForm({ editState: withPin })
+    const toggle = screen.getByRole('button', { name: 'Annotations (1)' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // A re-render with nothing asked for keeps it folded.
+    rerender(formElement({ editState: withPin }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    rerender(formElement({ editState: withPin, openKey: 'pin:p1' }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+    // Folded again by hand, it stays folded for the same row.
+    fireEvent.click(toggle)
+    rerender(formElement({ editState: withPin, openKey: 'pin:p1' }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // A selection made on the canvas unfolds it too.
+    rerender(formElement({ editState: withPin, openKey: 'pin:p1', selectedKeys: ['pin:p1'] }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('folds the annotations on their own, count still in view', () => {

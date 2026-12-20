@@ -43,6 +43,7 @@ vi.mock('openseadragon', () => {
         viewportToImageCoordinates: (p: Point) => new Point(p.x, p.y),
         imageToViewportCoordinates: (p: Point) => p,
         imageToViewportRectangle: (r: Rect) => r,
+        pixelFromPoint: (p: Point) => p,
       },
     }
     osd.viewers.push(v)
@@ -336,6 +337,74 @@ describe('useTourViewer groups on the canvas', () => {
     // The box is drawn last, over its members, and lets clicks through.
     expect(v.overlays[v.overlays.length - 1]).toBe(box[0])
     expect(box[0].style.pointerEvents).toBe('none')
+  })
+})
+
+describe('useTourViewer canvas and list linkage', () => {
+  // A pin standing at (100, 100): its head is around (100, 80) on screen.
+  const pinned = () => ({
+    ...stepObj(1),
+    pins: [{ id: 'p1', x: 100, y: 100, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000, group_id: '' }],
+    shapes_l0: [],
+  }) as unknown as Step
+  const onPickAnnotation = vi.fn()
+  function editing(over: Partial<HookArgs> = {}) {
+    const st = pinned()
+    return baseArgs({
+      selectedStep: st, editingStep: st, onPickAnnotation,
+      editState: editStateFor({ pins: st.pins }),
+      ...over,
+    })
+  }
+  const click = (v: FakeViewer, x: number, y: number, extra: Record<string, unknown> = {}) => {
+    v.fire('canvas-press', { position: { x, y } })
+    v.fire('canvas-click', { position: { x, y }, quick: true, ...extra })
+  }
+
+  it('picks the annotation clicked on the edited step', async () => {
+    const { v } = await mount(editing())
+    act(() => click(v, 100, 82))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', false)
+    act(() => click(v, 100, 82, { shift: true }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 100, 82, { originalEvent: { metaKey: true } }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 400, 400))
+    expect(onPickAnnotation).toHaveBeenCalledTimes(3)
+  })
+
+  it('picks nothing after a pan, while drawing, or on a step only peeked at', async () => {
+    const { v, rerender } = await mount(editing())
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 100, y: 82 } })
+      v.fire('canvas-click', { position: { x: 100, y: 82 }, quick: false })
+    })
+    act(() => latest.setAddingShape('rect'))
+    act(() => click(v, 100, 82))
+    act(() => latest.setAddingShape(null))
+    rerender(editing({ selectedStep: stepObj(2) }))
+    act(() => click(v, 100, 82))
+    expect(onPickAnnotation).not.toHaveBeenCalled()
+  })
+
+  it('makes a hovered row\'s annotation glow, and only while hovered', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    // The latest drawing of the pin (overlays are redrawn on edits).
+    const marker = () => [...v.overlays].reverse().find((el) => (el.textContent || '').includes('#1'))!
+    const drawn = v.overlays.length
+    expect(marker().style.filter).toBe('')
+    rerender({ ...args, hoverKeys: ['pin:p1'] })
+    expect(marker().style.filter).toContain('drop-shadow')
+    // Hovering does not redraw the step.
+    expect(v.overlays).toHaveLength(drawn)
+    rerender({ ...args, hoverKeys: [] })
+    expect(marker().style.filter).toBe('')
+    // A redraw (an edit) keeps the glow on the hovered row.
+    rerender({ ...args, hoverKeys: ['pin:p1'], editState: { ...args.editState! } })
+    expect(v.overlays.length).toBeGreaterThan(drawn)
+    expect(marker().style.filter).toContain('drop-shadow')
   })
 })
 

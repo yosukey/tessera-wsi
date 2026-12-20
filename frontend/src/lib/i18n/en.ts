@@ -1654,6 +1654,7 @@ const en = {
     'adminTour.annot.deleteManyConfirm': ({ count }) => `Delete ${count} annotations?`,
     'adminTour.annot.copiedToNext': ({ count }) => `${count} annotations copied to next step`,
     'adminTour.annot.noNextStep': 'This is the last step.',
+    'adminTour.annot.canvasHint': 'Click an annotation on the slide to open its row; Shift+click to select several.',
     'adminTour.annot.layer': 'Layer order',
     'adminTour.annot.labelPosition': 'Label position',
     'adminTour.group.make': 'Group',

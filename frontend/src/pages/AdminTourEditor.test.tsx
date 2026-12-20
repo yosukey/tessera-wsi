@@ -21,8 +21,10 @@ const api = vi.hoisted(() => ({
   adminListMetadataOptions: vi.fn(),
   isManagerOrAboveFromToken: vi.fn(),
 }))
-// The viewer's pending pin, settable per test.
+// The viewer's pending pin, settable per test, and the arguments the editor
+// last gave the viewer (its canvas callbacks).
 const pin = vi.hoisted(() => ({ current: null as null | { x: number; y: number }, set: vi.fn() }))
+const viewerArgs = vi.hoisted(() => ({ current: null as null | Record<string, any> }))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
   return { ...actual, ...api }
@@ -46,7 +48,7 @@ vi.mock('../hooks/useTourViewer', () => {
     resetLastAppliedView: noop,
     captureCurrentView: () => ({ centerX: 50, centerY: 50, fovUmW: 100, fovUmH: 100, rot: 0 }),
   }
-  return { useTourViewer: () => viewer }
+  return { useTourViewer: (args: Record<string, any>) => { viewerArgs.current = args; return viewer } }
 })
 vi.mock('../components/admin/TourAssetsPanel', () => ({ default: () => null }))
 
@@ -101,6 +103,7 @@ beforeEach(() => {
 
 afterEach(() => {
   pin.current = null
+  viewerArgs.current = null
   cleanup()
   vi.resetAllMocks()
 })
@@ -313,6 +316,66 @@ describe('AdminTourEditor copy to next step', () => {
     )
     fireEvent.click(screen.getAllByRole('button', { name: 'Copy to next step' })[0])
     expect(await screen.findByText('The next step already has the maximum of 2 items of this kind.')).toBeTruthy()
+  })
+})
+
+describe('AdminTourEditor annotations picked on the canvas', () => {
+  // Step 1: a lone pin and a group of two rectangles.
+  const annotated = (): TourStep => ({
+    ...step(1, 1),
+    pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: '' }],
+    shapes_l0: ['s1', 's2'].map((id, i) => ({
+      id, kind: 'rect' as const, x: 0, y: 0, w: 10, h: 10, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+      points: [], smoothing: true, label: id === 's1' ? 'Margin' : '', label_position: 'above' as const, z: i, group_id: 'g1',
+    })),
+  })
+  const pick = (key: string, additive = false) => act(() => { viewerArgs.current!.onPickAnnotation(key, additive) })
+  const expanded = () => screen.getAllByRole('button', { expanded: true }).map((b) => b.textContent)
+
+  async function openStep() {
+    api.adminGetTour.mockResolvedValue(detail(5, [annotated()]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+  }
+
+  it('opens the row of a clicked annotation', async () => {
+    await openStep()
+    pick('pin:p1')
+    expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+  })
+
+  it('opens a group first, then the member clicked again', async () => {
+    await openStep()
+    pick('shape:s2')
+    expect(screen.getByRole('list', { name: /^Members of Margin/ })).toBeTruthy()
+    expect(viewerArgs.current!.openGroupId).toBe('g1')
+    expect(screen.queryByDisplayValue('Margin')).toBeNull()
+    pick('shape:s2')
+    // The member's own details, inside the open group.
+    expect(expanded().some((txt) => txt?.includes('(unlabeled)'))).toBe(true)
+    expect(viewerArgs.current!.openGroupId).toBe('g1')
+  })
+
+  it('adds to and takes from the selection with Shift', async () => {
+    await openStep()
+    pick('pin:p1', true)
+    pick('shape:s1', true)
+    expect(screen.getByRole('toolbar', { name: '2 selected' })).toBeTruthy()
+    // A member stands for its group: the whole group is selected.
+    expect([...viewerArgs.current!.highlightKeys].sort()).toEqual(['pin:p1', 'shape:s1', 'shape:s2'])
+    pick('pin:p1', true)
+    expect(screen.getByRole('toolbar', { name: '1 selected' })).toBeTruthy()
+  })
+
+  it('passes the hovered row on to the canvas, a group as its members', async () => {
+    await openStep()
+    // The pin is on top; the group below it.
+    const groupRow = screen.getByRole('list', { name: 'Annotations' }).children[1] as HTMLElement
+    fireEvent.mouseEnter(groupRow)
+    expect([...viewerArgs.current!.hoverKeys].sort()).toEqual(['shape:s1', 'shape:s2'])
+    fireEvent.mouseLeave(groupRow)
+    expect(viewerArgs.current!.hoverKeys).toEqual([])
   })
 })
 

@@ -107,6 +107,8 @@ export default function AdminTourEditor() {
   // whose details are open. Both reset whenever the editor opens or closes.
   const [selectedAnnotationKeys, setSelectedAnnotationKeys] = useState<string[]>([])
   const [openAnnotationKey, setOpenAnnotationKey] = useState<string | null>(null)
+  // The list row under the pointer, which glows on the canvas.
+  const [hoverAnnotationKey, setHoverAnnotationKey] = useState<string | null>(null)
   // The group a newly placed annotation joins ("Draw into this group"), or
   // null. Mirrored in a ref for the viewer's placement callbacks.
   const [drawIntoGroupId, setDrawIntoGroupId] = useState<string | null>(null)
@@ -248,6 +250,29 @@ export default function AdminTourEditor() {
     [editState, selectedAnnotationKeys],
   )
   const openAnnotationGroup = openGroupId(annotationListRows, openAnnotationKey)
+  const hoveredAnnotationKeys = useMemo(
+    () => (editState && hoverAnnotationKey ? expandKeys(editState.pins, editState.shapes_l0, [hoverAnnotationKey]) : []),
+    [editState, hoverAnnotationKey],
+  )
+  // An annotation clicked on the canvas. Shift / Ctrl / ⌘ adds its row to
+  // (or takes it from) the selection. A plain click opens its row; a member
+  // of a group opens the group first, then, clicked again, its own row.
+  function pickAnnotation(key: string, additive: boolean) {
+    const state = editStateRef.current
+    if (!state) return
+    const row = annotationRows(state.pins, state.shapes_l0)
+      .find((r) => r.key === key || (r.kind === 'group' && r.members.some((m) => m.key === key)))
+    if (!row) return
+    if (additive) {
+      setSelectedAnnotationKeys((prev) => (prev.includes(row.key) ? prev.filter((k) => k !== row.key) : [...prev, row.key]))
+      return
+    }
+    setOpenAnnotationKey((prev) => {
+      if (row.kind !== 'group') return key
+      const groupOpen = prev === row.key || row.members.some((m) => m.key === prev)
+      return groupOpen ? key : row.key
+    })
+  }
   // "Draw into this group" ends with the group (ungrouped, deleted, reloaded).
   useEffect(() => {
     if (drawIntoGroupId && !annotationListRows.some((r) => r.kind === 'group' && r.groupId === drawIntoGroupId)) {
@@ -264,6 +289,8 @@ export default function AdminTourEditor() {
     editingStep,
     highlightKeys: highlightedAnnotationKeys,
     openGroupId: openAnnotationGroup,
+    hoverKeys: hoveredAnnotationKeys,
+    onPickAnnotation: pickAnnotation,
     onAddPin: (x, y) => {
       const id = makePinId()
       const group = drawIntoGroupRef.current ?? ''
@@ -402,6 +429,7 @@ export default function AdminTourEditor() {
     setPendingPinShape(null)
     setSelectedAnnotationKeys([])
     setOpenAnnotationKey(null)
+    setHoverAnnotationKey(null)
   }
 
   // Stored (reference-unit) FOV -> the physical-µm strings the editor's FOV
@@ -652,6 +680,7 @@ export default function AdminTourEditor() {
     setPendingPinShape(null)
     setSelectedAnnotationKeys([])
     setOpenAnnotationKey(null)
+    setHoverAnnotationKey(null)
     setDrawIntoGroupId(null)
   }
 
@@ -1329,6 +1358,7 @@ export default function AdminTourEditor() {
                   setOpenKey={setOpenAnnotationKey}
                   onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
                   drawIntoGroup={drawIntoGroupId}
+                  onHoverKey={setHoverAnnotationKey}
                   setDrawIntoGroup={setDrawIntoGroupId}
                   pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
                   lengthEstimated={!!slide && !slidePixelSize(slide)}

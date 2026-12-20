@@ -34,9 +34,21 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 // A Section the author can fold away; the choice is remembered in this
 // browser (lib/admin/tourEditorPanels). Folded, its contents are not rendered.
-function FoldableSection({ panel, title, children }: { panel: TourEditorPanel; title: string; children: React.ReactNode }) {
+// A new non-empty `reveal` unfolds it: something inside was asked for (an
+// annotation picked on the canvas).
+function FoldableSection({ panel, title, reveal = '', children }: {
+  panel: TourEditorPanel
+  title: string
+  reveal?: string
+  children: React.ReactNode
+}) {
   const [collapsed, toggle] = useCollapsedPanel(panel)
   const bodyId = React.useId()
+  const lastReveal = React.useRef(reveal)
+  React.useEffect(() => {
+    if (reveal && reveal !== lastReveal.current && collapsed) toggle()
+    lastReveal.current = reveal
+  }, [reveal, collapsed, toggle])
   return (
     <fieldset style={{ ...sectionStyle, ...(collapsed ? { paddingBottom: 4 } : {}) }}>
       <legend style={{ ...legendStyle, opacity: 1 }}>
@@ -104,6 +116,7 @@ export default function TourStepEditForm({
   setDrawIntoGroup,
   pixelSize,
   lengthEstimated,
+  onHoverKey,
   onApplyCurrentView,
   labelInputRef,
   fovEstimated,
@@ -231,7 +244,11 @@ export default function TourStepEditForm({
       </label>
 
       {/* ── Annotations (pins and shapes, one list) ─────────── */}
-      <FoldableSection panel="annotations" title={`${t('adminTour.section.annotations')} (${annotationCount})`}>
+      <FoldableSection
+        panel="annotations"
+        title={`${t('adminTour.section.annotations')} (${annotationCount})`}
+        reveal={openKey || selectedKeys.length > 0 ? `${openKey ?? ''}|${selectedKeys.join(',')}` : ''}
+      >
         <TourAnnotationList
           editState={editState}
           setEditState={setEditState}
@@ -252,6 +269,7 @@ export default function TourStepEditForm({
           setDrawIntoGroup={setDrawIntoGroup}
           pixelSize={pixelSize}
           lengthEstimated={lengthEstimated}
+          onHoverKey={onHoverKey}
         />
       </FoldableSection>
 

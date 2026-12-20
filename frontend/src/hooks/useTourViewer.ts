@@ -26,6 +26,7 @@ import { makeShapeId, stepPins, type EditState, type Step } from '../lib/tourEdi
 import { orderAnnotations, nextShapeZ } from '../lib/tourLayers'
 import { annotationKey, annotationNumbers } from '../lib/tourAnnotationList'
 import { groupBounds } from '../lib/tourGroups'
+import { hitTestAnnotations } from '../lib/tourHitTest'
 import { bracketPoints, snapTo45 } from '../lib/tourBracket'
 import { captureStepFrame, fovFromPhysical, stepMpp, stepViewportBounds } from '../lib/tourStepView'
 
@@ -47,6 +48,13 @@ interface Args {
   // The group open in the editor's list: boxed on the canvas, its members
   // numbered one by one ("2-1", "2-2", …) instead of the group's one badge.
   openGroupId?: string | null
+  // Annotations under the pointer in the editor's list (annotationKey form),
+  // made to glow on the canvas so the row can be told from its neighbours.
+  hoverKeys?: readonly string[]
+  // A click on an annotation of the edited step (not in a drawing mode):
+  // its annotationKey, and whether Shift / Ctrl / ⌘ was held (add to the
+  // selection rather than open it).
+  onPickAnnotation?: (key: string, additive: boolean) => void
 }
 
 // The box drawn around the open group's members.
@@ -71,6 +79,17 @@ function shiftHeld(ev: any): boolean {
 // Outline of an annotation picked in the editor's list. An outline (not a
 // border) so the overlay's size, and with it OSD's placement, stays the same.
 const HIGHLIGHT_OUTLINE = '2px solid #059669'
+
+// The glow of an annotation whose row is under the pointer: a filter, so it
+// follows a stroke's or a marker's own outline and sits beside the outline
+// of a selected one.
+const HOVER_FILTER = 'drop-shadow(0 0 2px #f59e0b) drop-shadow(0 0 5px #f59e0b)'
+
+// Whether a click asks to add to the selection.
+function additiveClick(ev: any): boolean {
+  const o = ev?.originalEvent
+  return !!(ev?.shift || o?.shiftKey || o?.ctrlKey || o?.metaKey)
+}
 
 // How far apart (in level-0 pixels) two consecutive freehand samples must
 // be before both are kept. Filters out pointer jitter so the SVG path stays
@@ -106,6 +125,8 @@ export function useTourViewer({
   onAddShape,
   highlightKeys = [],
   openGroupId = null,
+  hoverKeys = [],
+  onPickAnnotation,
 }: Args) {
   const viewerDivRef = useRef<HTMLDivElement | null>(null)
   const scaleBarDivRef = useRef<HTMLDivElement | null>(null)
@@ -160,6 +181,12 @@ export function useTourViewer({
   const lastAppliedViewRef = useRef<{ rotation_deg: string; fov_um_w: string; fov_um_h: string; center_x: string; center_y: string; scale: string } | null>(null)
   const onAddPinRef = useRef(onAddPin)
   const onAddShapeRef = useRef(onAddShape)
+  const onPickAnnotationRef = useRef(onPickAnnotation)
+  // The committed overlays of the step on screen by annotationKey, and
+  // whether that step is the edited one (the one a click can pick from).
+  const annotationElsRef = useRef(new Map<string, HTMLElement>())
+  const pickableRef = useRef(false)
+  const hoverKeysRef = useRef<readonly string[]>([])
 
   const [addingPin, setAddingPinState] = useState(false)
   const [addingShape, setAddingShapeState] = useState<ShapeKind | null>(null)
@@ -281,6 +308,7 @@ export function useTourViewer({
   useEffect(() => { editStateRef.current = editState }, [editState])
   useEffect(() => { onAddPinRef.current = onAddPin }, [onAddPin])
   useEffect(() => { onAddShapeRef.current = onAddShape }, [onAddShape])
+  useEffect(() => { onPickAnnotationRef.current = onPickAnnotation }, [onPickAnnotation])
 
   function clearOverlays() {
     const viewer = osdRef.current
@@ -292,6 +320,15 @@ export function useTourViewer({
     labelRotatorsRef.current = []
     graphicRotatorsRef.current = []
     shapeOverlaysRef.current = []
+    annotationElsRef.current = new Map()
+  }
+
+  // Make the rows under the pointer glow (see HOVER_FILTER), and only them.
+  function applyHover() {
+    const hovered = new Set(hoverKeysRef.current)
+    annotationElsRef.current.forEach((el, key) => {
+      el.style.filter = hovered.has(key) ? HOVER_FILTER : ''
+    })
   }
 
   // Counter-rotate every pin label so it stays horizontal regardless of
@@ -357,6 +394,7 @@ export function useTourViewer({
         const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
         viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape) })
         overlayElsRef.current.push(overlay.root)
+        annotationElsRef.current.set(key, overlay.root)
         if (overlay.labelRotator) labelRotatorsRef.current.push(overlay.labelRotator)
         if (overlay.graphicRotator) graphicRotatorsRef.current.push({ el: overlay.graphicRotator, baseRot: overlay.graphicBaseRotation })
       } else {
@@ -369,6 +407,7 @@ export function useTourViewer({
         const vp = viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(sh.x, sh.y, sh.w, sh.h))
         viewer.addOverlay({ element: overlay.root, location: vp })
         overlayElsRef.current.push(overlay.root)
+        annotationElsRef.current.set(key, overlay.root)
         if (overlay.labelRotator) shapeOverlaysRef.current.push(overlay)
       }
     })
@@ -393,6 +432,7 @@ export function useTourViewer({
     }
 
     applyAllLabelCounterRotations()
+    if (showIndex) applyHover()
   }
 
   // Turn a press point + current pointer into the shape's bounding box.
@@ -573,7 +613,21 @@ export function useTourViewer({
       v.addHandler('canvas-click', (ev: any) => {
         const isClick = pressPos !== null && !gestureMoved
         pressPos = null
-        if (!addingPinRef.current || !isClick) return
+        if (!isClick) return
+        if (!addingPinRef.current) {
+          // Outside the drawing modes a click on an annotation of the edited
+          // step picks it (the list opens its row); elsewhere it does nothing.
+          const state = editStateRef.current
+          const pick = onPickAnnotationRef.current
+          if (addingShapeRef.current || !pick || !state || !pickableRef.current) return
+          const toScreen = (p: ShapePoint) =>
+            v.viewport.pixelFromPoint(v.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y)))
+          const key = hitTestAnnotations(state.pins, state.shapes_l0, ev.position, toScreen)
+          if (!key) return
+          pick(key, additiveClick(ev))
+          ev.preventDefaultAction = true
+          return
+        }
         const webPoint = ev.position
         const viewportPoint = v.viewport.pointFromPixel(webPoint)
         const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
@@ -789,14 +843,23 @@ export function useTourViewer({
     // Only feed the draft editState when the step on screen IS the step being
     // edited. Peeking at another step (selectedStep != editingStep) must draw
     // that step's committed pins/shapes, not the edited step's uncommitted draft.
+    const editing = selectedStep?.id === editingStep?.id ? editState : null
+    pickableRef.current = !!selectedStep && !!editing
     renderStepAnnotations(
       selectedStep,
-      selectedStep?.id === editingStep?.id ? editState : null,
+      editing,
       new Set(highlightKeys),
       selectedStep?.id === editingStep?.id ? openGroupId : null,
     )
     // Keyed on the joined keys: callers pass a fresh array every render.
   }, [selectedStep, editState, editingStep, osdGen, highlightKeys.join('|'), openGroupId])
+
+  // The glow follows the pointer over the list without redrawing the step.
+  useEffect(() => {
+    hoverKeysRef.current = hoverKeys
+    applyHover()
+    // Keyed on the joined keys: callers pass a fresh array every render.
+  }, [hoverKeys.join('|')])
 
   // Manage the single draft overlay independently of the committed render
   // path. Runs on every draftShape mutation (at most once per animation

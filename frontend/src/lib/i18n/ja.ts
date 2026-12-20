@@ -1649,6 +1649,7 @@ const ja: Translation = {
     'adminTour.annot.deleteManyConfirm': ({ count }) => `${count}件の注釈を削除しますか？`,
     'adminTour.annot.copiedToNext': ({ count }) => `次のステップに注釈を${count}件コピーしました`,
     'adminTour.annot.noNextStep': '最後のステップです。',
+    'adminTour.annot.canvasHint': 'スライド上の注釈をクリックすると、その行が開きます。Shift+クリックで複数を選択できます。',
     'adminTour.annot.layer': '重なり順',
     'adminTour.annot.labelPosition': 'ラベルの位置',
     'adminTour.group.make': 'グループ化',
