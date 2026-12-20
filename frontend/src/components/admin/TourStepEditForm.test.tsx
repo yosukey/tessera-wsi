@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
 import type { EditState } from '../../lib/tourEditHelpers'
 import TourStepEditForm from './TourStepEditForm'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  localStorage.clear()
+})
 
 const editState: EditState = {
   label: 'my unsaved label', description_md: '', rotation_deg: '0', fov_um_w: '100', fov_um_h: '100',
@@ -14,10 +17,11 @@ const editState: EditState = {
 }
 
 function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>> = {}) {
-  const handlers = {
-    onSave: vi.fn(), onCancel: vi.fn(), onReloadConflict: vi.fn(), onOverwriteConflict: vi.fn(),
-  }
-  render(
+  return render(formElement(props))
+}
+
+function formElement(props: Partial<React.ComponentProps<typeof TourStepEditForm>> = {}) {
+  return (
     <I18nProvider>
       <TourStepEditForm
         editState={editState}
@@ -30,44 +34,22 @@ function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>
         addingShape={null}
         setAddingShape={() => {}}
         cancelDraft={() => {}}
+        selectedKeys={[]}
+        setSelectedKeys={() => {}}
+        openKey={null}
+        setOpenKey={() => {}}
+        onCopyToNext={() => {}}
         onApplyCurrentView={() => {}}
-        onCopyPinToNext={() => {}}
-        onCopyShapeToNext={() => {}}
-        saving={false}
-        conflict={false}
         fovEstimated={false}
-        {...handlers}
+        drawIntoGroup={null}
+        setDrawIntoGroup={() => {}}
+        pixelSize={{ x: 0.25, y: 0.25 }}
+        lengthEstimated={false}
         {...props}
       />
-    </I18nProvider>,
+    </I18nProvider>
   )
-  return handlers
 }
-
-describe('TourStepEditForm conflict banner', () => {
-  it('is absent until a save conflicts', () => {
-    renderForm()
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('keeps the edits on screen and offers reload or overwrite', () => {
-    const h = renderForm({ conflict: true })
-    expect(screen.getByRole('alert').textContent).toContain('changed in another window or by another user')
-    // The user's unsaved edits are still in the fields.
-    expect(screen.getByDisplayValue('my unsaved label')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Reload (discard my changes)' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Overwrite with mine' }))
-    expect(h.onReloadConflict).toHaveBeenCalledTimes(1)
-    expect(h.onOverwriteConflict).toHaveBeenCalledTimes(1)
-    expect(h.onSave).not.toHaveBeenCalled()
-  })
-
-  it('disables both ways out while a save is in flight', () => {
-    renderForm({ conflict: true, saving: true })
-    expect((screen.getByRole('button', { name: 'Reload (discard my changes)' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: 'Overwrite with mine' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-})
 
 describe('TourStepEditForm label', () => {
   it('is marked required and not flagged while it holds text', () => {
@@ -86,24 +68,111 @@ describe('TourStepEditForm label', () => {
     expect(input.getAttribute('aria-describedby')).toBe(hint.id)
   })
 
-  it('brings a blank label into view when Save or Overwrite is pressed', () => {
-    const h = renderForm({ editState: { ...editState, label: '' }, conflict: true })
-    const input = screen.getByRole('textbox', { name: 'Label' })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(document.activeElement).toBe(input)
-    // The refusal itself (and its message) stays with the editor's save.
-    expect(h.onSave).toHaveBeenCalledTimes(1)
-    ;(document.activeElement as HTMLElement).blur()
-    fireEvent.click(screen.getByRole('button', { name: 'Overwrite with mine' }))
-    expect(document.activeElement).toBe(input)
-    expect(h.onOverwriteConflict).toHaveBeenCalledTimes(1)
+  it('hands the label field to the editor so its save bar can bring it into view', () => {
+    const ref = React.createRef<HTMLInputElement>()
+    renderForm({ labelInputRef: ref })
+    expect(ref.current).toBe(screen.getByRole('textbox', { name: 'Label' }))
+  })
+})
+
+describe('TourStepEditForm actions', () => {
+  it('keeps Save and Cancel out of the form (they live in the save bar)', () => {
+    renderForm()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('leaves the focus alone when the label is filled in', () => {
+  it('counts the annotations in the section title', () => {
+    renderForm({
+      editState: {
+        ...editState,
+        pins: [{ id: 'p1', x: 1, y: 1, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000, group_id: '' }],
+      },
+    })
+    expect(screen.getByText('Annotations (1)')).toBeTruthy()
+  })
+})
+
+describe('TourStepEditForm view', () => {
+  it('sums the view up on one line and keeps the numbers behind a toggle', () => {
+    renderForm({ editState: { ...editState, center_x: '1234.6', center_y: '50', fov_um_w: '400', fov_um_h: '300', rotation_deg: '12.34' } })
+    expect(screen.getByText('Center (1235, 50) · 400 × 300 µm · 12.3°')).toBeTruthy()
+    expect(screen.queryByRole('spinbutton', { name: 'Center X (px)' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Edit values ▸' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect((screen.getByRole('spinbutton', { name: 'Center X (px)' }) as HTMLInputElement).value).toBe('1234.6')
+  })
+
+  it('marks an estimated field of view', () => {
+    renderForm({ fovEstimated: true })
+    expect(screen.getByText('(estimated)')).toBeTruthy()
+  })
+
+  it('shows a dash for a field that holds no number', () => {
+    renderForm({ editState: { ...editState, center_x: '' } })
+    expect(screen.getByText(/^Center \(—, 0\)/)).toBeTruthy()
+  })
+})
+
+describe('TourStepEditForm transition', () => {
+  it('is one line, and off on the last step', () => {
+    renderForm({ hasNext: false })
+    const select = screen.getByRole('combobox', { name: 'Transition to next step' }) as HTMLSelectElement
+    expect(select.disabled).toBe(true)
+    expect(select.value).toBe('none')
+  })
+})
+
+describe('TourStepEditForm folding', () => {
+  it('folds the description and remembers it', () => {
     renderForm()
-    const save = screen.getByRole('button', { name: 'Save' })
-    save.focus()
-    fireEvent.click(save)
-    expect(document.activeElement).toBe(save)
+    const toggle = screen.getByRole('button', { name: 'Description' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('textarea')).not.toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('textarea')).toBeNull()
+    cleanup()
+    renderForm()
+    expect(screen.getByRole('button', { name: 'Description' }).getAttribute('aria-expanded')).toBe('false')
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('names the description box by its caption', () => {
+    renderForm()
+    const box = screen.getByRole('textbox', { name: 'Markdown Editor' })
+    expect(box.tagName).toBe('TEXTAREA')
+  })
+
+  it('unfolds the annotations when one of them is picked on the canvas', () => {
+    const withPin: EditState = {
+      ...editState,
+      pins: [{ id: 'p1', x: 1, y: 1, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: '' }],
+    }
+    const { rerender } = renderForm({ editState: withPin })
+    const toggle = screen.getByRole('button', { name: 'Annotations (1)' })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // A re-render with nothing asked for keeps it folded.
+    rerender(formElement({ editState: withPin }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    rerender(formElement({ editState: withPin, openKey: 'pin:p1' }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+    // Folded again by hand, it stays folded for the same row.
+    fireEvent.click(toggle)
+    rerender(formElement({ editState: withPin, openKey: 'pin:p1' }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // A selection made on the canvas unfolds it too.
+    rerender(formElement({ editState: withPin, openKey: 'pin:p1', selectedKeys: ['pin:p1'] }))
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('folds the annotations on their own, count still in view', () => {
+    renderForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Annotations (0)' }))
+    expect(screen.queryByText(/No annotations yet/)).toBeNull()
+    expect(document.querySelector('textarea')).not.toBeNull()
   })
 })

@@ -72,19 +72,25 @@ Foreign keys: the runner follows SQLite's documented procedure for changes
 ALTER TABLE cannot express (https://www.sqlite.org/lang_altertable.html#otheralter)
 — it turns ``foreign_keys`` OFF on the connection *before* opening each
 step's transaction, runs ``PRAGMA foreign_key_check`` inside the transaction
-before COMMIT (any violation raises and rolls the step back), then restores
-the previous setting. So a migration may rebuild a referenced table (create
-``new_x``, copy, ``DROP TABLE x``, ``ALTER TABLE new_x RENAME TO x``) without
-``ON DELETE CASCADE`` wiping the child rows; it must simply leave every
-reference valid by the time it returns.
+before COMMIT (a violation the step added raises and rolls the step back),
+then restores the previous setting. So a migration may rebuild a referenced
+table (create ``new_x``, copy, ``DROP TABLE x``, ``ALTER TABLE new_x RENAME
+TO x``) without ``ON DELETE CASCADE`` wiping the child rows; it must simply
+leave every reference it found valid still valid by the time it returns.
+A reference that already pointed nowhere before the step (a restore or a
+hand-edited database can hold one) is logged and left as it is: it is not
+the step's doing, and refusing the step for it would keep the app from
+starting on every upgrade until someone repaired the database by hand.
 """
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DBAPIError
 
 from .. import app_meta
 
@@ -116,11 +122,24 @@ def _fence_staff_mfa_columns(conn: Connection) -> None:
     """
 
 
+def _fence_annotation_groups(conn: Connection) -> None:
+    """Raises ``schema_version`` to 7 for tour annotation groups
+    (``step_pins.group_id``, ``step_shapes.group_id``) and the ``line`` /
+    ``bracket`` shape kinds. Nothing to transform: the reconciler adds both
+    columns as '' on every existing row, and no stored shape uses the new
+    kinds. The bump is what makes an older server refuse a slide bundle
+    written from here (``slide_transfer``), which it would otherwise import
+    with its groups dropped and its lines refused. Bundles from before this
+    carry neither, so ``slide_transfer.MIN_BUNDLE_SCHEMA_VERSION`` stays 5.
+    """
+
+
 # Ordered ascending by version. Append new migrations here, numbered above
 # BASELINE_SCHEMA_VERSION; never renumber or reorder a migration that may
 # already have run in the field.
 MIGRATIONS: List[Migration] = [
     Migration(6, "add staff two-factor and perf summary columns", _fence_staff_mfa_columns),
+    Migration(7, "add tour annotation groups and line / bracket shapes", _fence_annotation_groups),
 ]
 
 # Fail fast on a duplicate / out-of-order registration.
@@ -154,24 +173,76 @@ def _foreign_keys_enabled(conn: Connection) -> bool:
     return bool(conn.exec_driver_sql("PRAGMA foreign_keys").scalar())
 
 
-def _assert_no_fk_violations(conn: Connection, m: Migration) -> None:
-    """Refuse to commit a step that left dangling foreign keys.
+def _fk_violations(conn: Connection, table: Optional[str] = None) -> Counter:
+    """The database's dangling foreign keys (or those of one ``table``), as a
+    multiset of (table, rowid, parent). The constraint's number (fkid) is
+    left out: a rebuild may number a table's constraints afresh. Counted
+    rather than collected, so rows with no rowid (which all read as NULL)
+    still count."""
+    sql = "PRAGMA foreign_key_check"
+    if table is not None:
+        sql += '("' + table.replace('"', '""') + '")'
+    rows = conn.exec_driver_sql(sql).fetchall()
+    return Counter((r[0], r[1], r[2]) for r in rows)
+
+
+def _describe(violations: Counter) -> str:
+    # A handful is enough to diagnose.
+    return ", ".join(
+        f"{table} rowid={rowid} -> {parent}"
+        for table, rowid, parent in list(violations.elements())[:5]
+    )
+
+
+def _assert_no_fk_violations(conn: Connection, m: Migration, before: Counter) -> None:
+    """Refuse to commit a step that left dangling foreign keys of its own.
 
     Runs INSIDE the step's transaction, before COMMIT, so raising here rolls
     the step back together with its stamp. With enforcement off for the step
     (see ``_run_step``) nothing else would notice a rebuild that dropped or
-    renumbered parent rows.
+    renumbered parent rows. ``before`` holds the violations the database
+    already had when the step began; those are not the step's (see the
+    module docstring).
     """
-    rows = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
-    if rows:
-        # (table, rowid, parent, fkid) — a handful is enough to diagnose.
-        sample = ", ".join(
-            f"{r[0]} rowid={r[1]} -> {r[2]}" for r in rows[:5]
-        )
+    added = _fk_violations(conn) - before
+    if added:
         raise RuntimeError(
             f"schema migration {m.version} ({m.description}) left "
-            f"{len(rows)} foreign key violation(s): {sample}; rolled back"
+            f"{sum(added.values())} foreign key violation(s): "
+            f"{_describe(added)}; rolled back"
         )
+
+
+def _violations_before(conn: Connection, m: Migration) -> Counter:
+    """The violations the database holds as the step begins.
+
+    A key the check cannot read (one naming a parent column with no unique
+    key: SQLite answers "foreign key mismatch") stops the whole check, so the
+    tables are then checked one at a time. Only the tables whose keys cannot
+    be read go unrecorded, and whatever the check after the step finds in
+    them counts as the step's: a step written to repair such a key can run
+    beside old dangling rows elsewhere, and one that leaves it unreadable is
+    refused as before."""
+    try:
+        return _fk_violations(conn)
+    except DBAPIError as exc:
+        error = exc.orig
+    found: Counter = Counter()
+    unreadable: List[str] = []
+    names = conn.exec_driver_sql(
+        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+    ).scalars().all()
+    for name in names:
+        try:
+            found += _fk_violations(conn, name)
+        except DBAPIError:
+            unreadable.append(name)
+    _logger.warning(
+        "schema migration %d: could not check foreign keys before the step "
+        "(%s) in %s; every violation found there after it counts as the step's",
+        m.version, error, ", ".join(unreadable) or "no table on its own",
+    )
+    return found
 
 
 def _run_step(engine: Engine, m: Migration) -> None:
@@ -188,7 +259,9 @@ def _run_step(engine: Engine, m: Migration) -> None:
     2. ``BEGIN IMMEDIATE``, the migration, the stamp.
     3. ``PRAGMA foreign_key_check`` before COMMIT, so a step that left
        dangling references rolls back instead of committing corruption that
-       enforcement would otherwise have caught.
+       enforcement would otherwise have caught. Only references the step
+       broke count: the check also runs before the step, and what it found
+       then is reported and allowed.
     4. Restore the connection's previous ``foreign_keys`` setting after the
        transaction ends (commit or rollback), because the connection goes
        back to the shared pool.
@@ -219,8 +292,15 @@ def _run_step(engine: Engine, m: Migration) -> None:
                 # commit/rollback then covers every statement of the step,
                 # DDL included.
                 conn.exec_driver_sql("BEGIN IMMEDIATE")
+                before = _violations_before(conn, m)
+                if before:
+                    _logger.warning(
+                        "schema migration %d: the database already holds %d "
+                        "foreign key violation(s), left as they are: %s",
+                        m.version, sum(before.values()), _describe(before),
+                    )
                 m.upgrade(conn)
-                _assert_no_fk_violations(conn, m)
+                _assert_no_fk_violations(conn, m, before)
                 _stamp(conn, m.version)
         finally:
             if fk_was_on:

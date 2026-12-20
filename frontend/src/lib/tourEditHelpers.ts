@@ -98,11 +98,12 @@ export type StepSaveResolution = {
 // Decide what a finished step save does to the editor. `submitted` is the
 // JSON of the editor state the request carried; `live` is the editor as it is
 // now — the fields stay editable while a save is in flight, so it may hold
-// newer edits, or have been cancelled (stepId null).
+// newer edits (`unapplied`: a colour code typed and not yet applied, which
+// the state doesn't show), or have been cancelled (stepId null).
 export function resolveStepSave(
   stepId: number,
   submitted: string,
-  live: { stepId: number | null; state: string | null },
+  live: { stepId: number | null; state: string | null; unapplied?: boolean },
   result: StepSaveResult,
 ): StepSaveResolution {
   const sameEditor = live.stepId === stepId && live.state !== null
@@ -119,7 +120,7 @@ export function resolveStepSave(
       message: { key: sameEditor ? 'adminTour.stepConflict' : 'adminTour.stepConflictClosed' },
     }
   }
-  if (sameEditor && live.state === submitted && !result.reloadError) {
+  if (sameEditor && live.state === submitted && !live.unapplied && !result.reloadError) {
     return { close: true, baseline: null, revision: null, conflict: null, message: { key: 'adminTour.stepUpdated' } }
   }
   // Keep the editor open: either it has edits newer than the request, or the

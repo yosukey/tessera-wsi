@@ -422,6 +422,209 @@ def test_step_leaving_fk_violation_is_rolled_back(tmp_path, monkeypatch):
     assert _fk_enabled(eng) == 1
 
 
+def _dangling_child(eng, child_id=99, parent_id=42):
+    """A child row pointing at no parent, written the way a restore or a
+    hand edit would leave one: with enforcement off for that write."""
+    with eng.connect() as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.exec_driver_sql(
+            f"INSERT INTO child(id, parent_id) VALUES ({child_id}, {parent_id})"
+        )
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        conn.commit()
+
+
+def test_the_real_migrations_run_over_a_dangling_reference_already_there(
+    tmp_path, caplog,
+):
+    """An upgrade must not stop at a reference that already pointed nowhere
+    (an orphaned tour, which the API serves): refusing the step for it kept
+    the app from starting until the database was repaired by hand. The real
+    migration list runs from the first released schema."""
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+
+    with caplog.at_level("WARNING", logger="wsi_app.migrations"):
+        applied = run_migrations(eng, recorded_sv=6)
+
+    assert applied == [m.version for m in migrations.MIGRATIONS if m.version > 6]
+    assert applied  # the step under test did run
+    assert app_meta.read_recorded_schema_version(eng) == migrations.CURRENT_SCHEMA_VERSION
+    with eng.connect() as conn:
+        # Left as it is, and named in the log.
+        assert conn.exec_driver_sql("SELECT parent_id FROM child WHERE id = 99").scalar() == 42
+    assert "already holds 1 foreign key violation(s)" in caplog.text
+    assert "child rowid=99 -> parent" in caplog.text
+    assert _fk_enabled(eng) == 1
+
+
+def test_step_adding_a_violation_beside_one_already_there_is_rolled_back(tmp_path, monkeypatch):
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+
+    def orphan(conn):
+        conn.exec_driver_sql("CREATE TABLE step_marker (id INTEGER)")
+        conn.exec_driver_sql("INSERT INTO child(id, parent_id) VALUES (100, 43)")
+
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="orphan", upgrade=orphan),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    # Only the new one is the step's.
+    with pytest.raises(RuntimeError, match=r"left 1 foreign key violation\(s\): child rowid=100 -> parent;"):
+        run_migrations(eng, recorded_sv=1)
+
+    with eng.connect() as conn:
+        ids = conn.exec_driver_sql("SELECT id FROM child ORDER BY id").scalars().all()
+        tables = {r[0] for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert ids == [10, 11, 12, 99]
+    assert "step_marker" not in tables
+    assert app_meta.read_recorded_schema_version(eng) is None
+    assert _fk_enabled(eng) == 1
+
+
+def test_rebuilding_a_table_keeps_its_old_dangling_reference(tmp_path, monkeypatch):
+    """The documented rebuild of the child table copies the old dangling row
+    as it is: still one violation, the same one, so the step commits."""
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+
+    def rebuild_child(conn):
+        conn.exec_driver_sql(
+            "CREATE TABLE child_new (id INTEGER PRIMARY KEY, parent_id INTEGER "
+            "NOT NULL REFERENCES parent(id) ON DELETE CASCADE, note TEXT NOT NULL DEFAULT '')"
+        )
+        conn.exec_driver_sql("INSERT INTO child_new(id, parent_id) SELECT id, parent_id FROM child")
+        conn.exec_driver_sql("DROP TABLE child")
+        conn.exec_driver_sql("ALTER TABLE child_new RENAME TO child")
+
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="rebuild child", upgrade=rebuild_child),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    assert run_migrations(eng, recorded_sv=1) == [2]
+    with eng.connect() as conn:
+        assert conn.exec_driver_sql("SELECT id FROM child ORDER BY id").scalars().all() == [10, 11, 12, 99]
+        assert "note" in {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(child)")}
+
+
+def _unreadable_tag_key(eng, *, dangling_tagged=False):
+    """tagged.code names tag.code, which has no unique key: the whole-database
+    check answers "foreign key mismatch". With ``dangling_tagged`` a tagged
+    row names a code tag doesn't hold."""
+    with eng.connect() as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.exec_driver_sql("CREATE TABLE tag (code TEXT, name TEXT)")
+        conn.exec_driver_sql(
+            "CREATE TABLE tagged (id INTEGER PRIMARY KEY, code TEXT REFERENCES tag(code))"
+        )
+        conn.exec_driver_sql("INSERT INTO tag VALUES ('a', 'A')")
+        conn.exec_driver_sql("INSERT INTO tagged VALUES (1, 'a')")
+        if dangling_tagged:
+            conn.exec_driver_sql("INSERT INTO tagged VALUES (2, 'zz')")
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        conn.commit()
+
+
+def _unique_tag_code(conn):
+    conn.exec_driver_sql("CREATE TABLE tag_new (code TEXT UNIQUE, name TEXT)")
+    conn.exec_driver_sql("INSERT INTO tag_new SELECT code, name FROM tag")
+    conn.exec_driver_sql("DROP TABLE tag")
+    conn.exec_driver_sql("ALTER TABLE tag_new RENAME TO tag")
+
+
+def test_a_step_can_repair_a_key_the_check_cannot_read(tmp_path, monkeypatch, caplog):
+    """A foreign key naming a parent column with no unique key makes
+    ``PRAGMA foreign_key_check`` fail ("foreign key mismatch") instead of
+    reporting. A step that repairs the parent must still run: the check
+    before it is narrowed (and logged), the one after it applies in full."""
+    eng = _fk_engine(tmp_path)
+    _unreadable_tag_key(eng)
+    with eng.connect() as conn:
+        with pytest.raises(Exception, match="foreign key mismatch"):
+            conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="unique tag code", upgrade=_unique_tag_code),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    with caplog.at_level("WARNING", logger="wsi_app.migrations"):
+        assert run_migrations(eng, recorded_sv=1) == [2]
+    assert app_meta.read_recorded_schema_version(eng) == 2
+    assert "could not check foreign keys before the step" in caplog.text
+    with eng.connect() as conn:
+        assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.exec_driver_sql("SELECT code FROM tagged").scalars().all() == ["a"]
+    assert _fk_enabled(eng) == 1
+
+
+def test_a_key_the_check_cannot_read_leaves_old_dangling_rows_elsewhere_alone(tmp_path, monkeypatch, caplog):
+    """The check before the step then runs table by table: an old dangling
+    row in another table is still recorded as the database's own, so the
+    step that repairs the key is not refused for it."""
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+    _unreadable_tag_key(eng)
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="unique tag code", upgrade=_unique_tag_code),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    with caplog.at_level("WARNING", logger="wsi_app.migrations"):
+        assert run_migrations(eng, recorded_sv=1) == [2]
+    assert app_meta.read_recorded_schema_version(eng) == 2
+    assert "could not check foreign keys before the step" in caplog.text
+    assert "in tagged;" in caplog.text
+    assert "child rowid=99 -> parent" in caplog.text
+    with eng.connect() as conn:
+        assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == [("child", 99, "parent", 0)]
+    assert _fk_enabled(eng) == 1
+
+
+def test_a_dangling_row_where_the_check_cannot_read_counts_as_the_steps(tmp_path, monkeypatch):
+    """What the check could not read before the step is not known to be the
+    database's own: a dangling row found there after the step refuses it."""
+    eng = _fk_engine(tmp_path)
+    _unreadable_tag_key(eng, dangling_tagged=True)
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="unique tag code", upgrade=_unique_tag_code),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    with pytest.raises(RuntimeError, match=r"left 1 foreign key violation\(s\): tagged rowid=2 -> tag"):
+        run_migrations(eng, recorded_sv=1)
+    assert app_meta.read_recorded_schema_version(eng) in (None, 1)
+    assert _fk_enabled(eng) == 1
+
+
+def test_a_step_leaving_a_key_the_check_cannot_read_is_rolled_back(tmp_path, monkeypatch):
+    """The other way round: a step that leaves the check unable to run (a
+    parent rebuilt without the unique key its children name) is refused."""
+    eng = _fk_engine(tmp_path)
+
+    def drop_parent_key(conn):
+        conn.exec_driver_sql("CREATE TABLE parent_new (id INTEGER, name TEXT)")
+        conn.exec_driver_sql("INSERT INTO parent_new SELECT id, name FROM parent")
+        conn.exec_driver_sql("DROP TABLE parent")
+        conn.exec_driver_sql("ALTER TABLE parent_new RENAME TO parent")
+
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="parent without its key", upgrade=drop_parent_key),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    with pytest.raises(Exception, match="foreign key mismatch"):
+        run_migrations(eng, recorded_sv=1)
+    assert app_meta.read_recorded_schema_version(eng) in (None, 1)
+    with eng.connect() as conn:
+        assert {r[1]: r[5] for r in conn.exec_driver_sql("PRAGMA table_info(parent)")}["id"] == 1
+    assert _fk_enabled(eng) == 1
+
+
 def test_only_pending_run_from_recorded_version(tmp_path, monkeypatch):
     eng = _engine(tmp_path)
     _create_app_meta(eng)

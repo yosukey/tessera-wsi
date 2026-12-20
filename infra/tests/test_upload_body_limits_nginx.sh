@@ -271,7 +271,7 @@ send() {
         -H 'Content-Type: application/json' \
         --data-binary "@$3" "http://127.0.0.1:${NG_PORT}$2"
 }
-for probe in "POST /api/admin/tours/7/steps" "PATCH /api/admin/tours/7/steps/9"; do
+for probe in "POST /api/admin/tours/7/steps" "PATCH /api/admin/tours/7/steps/9" "POST /api/admin/tours/7/steps/9/annotations"; do
     read -r m p <<<"$probe"
     c="$(send "$m" "$p" "${WORK}/step.bin")"
     if [[ "$c" == "200" ]]; then

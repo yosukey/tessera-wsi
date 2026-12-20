@@ -46,6 +46,7 @@ from ..db import get_db
 from ..models import MetadataOption, Slide, SlideAttribute, Step, StepPin, StepShape, Tour, TourAttribute, User
 from ..schemas import (
     DEFAULT_TRANSITION_MODE,
+    AnnotationBatchIn,
     PinItem,
     Shape,
     StepReorderIn,
@@ -62,6 +63,7 @@ from ..schemas import (
     _MAX_TOUR_FREEHAND_POINTS,
     _MAX_TOUR_STEPS,
     freehand_point_count,
+    shape_points_json,
 )
 
 logger = logging.getLogger(__name__)
@@ -142,6 +144,8 @@ router = APIRouter()
 STEP_CONFLICT_CODE = "adminTour.apiErr.stepConflict"
 TOUR_CONFLICT_CODE = "adminTour.apiErr.tourConflict"
 ANNOTATION_LIMIT_CODE = "adminTour.apiErr.annotationLimit"
+# A step write from an editor older than this server's annotation format.
+EDITOR_OUTDATED_CODE = "adminTour.apiErr.editorOutdated"
 POINT_BUDGET_CODE = "adminTour.apiErr.pointBudget"
 STEP_LIMIT_CODE = "adminTour.apiErr.stepLimit"
 TOUR_POINT_BUDGET_CODE = "adminTour.apiErr.tourPointBudget"
@@ -1680,7 +1684,9 @@ def _parse_json_list(raw: str, *, field: str) -> list:
     return decoded
 
 
-def _pin_row(step_id: int, p: PinItem, *, pin_id: Optional[str] = None) -> StepPin:
+def _pin_row(
+    step_id: int, p: PinItem, *, pin_id: Optional[str] = None, group_id: Optional[str] = None,
+) -> StepPin:
     """The step_pins row for a validated PinItem — the one serialisation
     shared by step create, PATCH and append, so the three can't drift."""
     return StepPin(
@@ -1691,18 +1697,16 @@ def _pin_row(step_id: int, p: PinItem, *, pin_id: Optional[str] = None) -> StepP
         rotation_deg=float(p.rotation_deg or 0.0),
         label=p.label or "",
         z=p.z,
+        group_id=p.group_id if group_id is None else group_id,
     )
 
 
-def _shape_row(step_id: int, sh: Shape, *, shape_id: Optional[str] = None) -> StepShape:
+def _shape_row(
+    step_id: int, sh: Shape, *, shape_id: Optional[str] = None, group_id: Optional[str] = None,
+) -> StepShape:
     """The step_shapes row for a validated Shape (see _pin_row). Shape's
     validators already pin ``kind`` / ``label_position`` to the accepted sets."""
-    # Only freehand needs the points payload; for rect/circle the column is
-    # left empty so the row stays compact.
-    if sh.kind == "freehand" and sh.points:
-        points_json = json.dumps([{"x": p.x, "y": p.y} for p in sh.points])
-    else:
-        points_json = ""
+    points_json = shape_points_json(sh)
     return StepShape(
         shape_id=sh.id if shape_id is None else shape_id, step_id=step_id,
         kind=sh.kind,
@@ -1715,6 +1719,7 @@ def _shape_row(step_id: int, sh: Shape, *, shape_id: Optional[str] = None) -> St
         label=sh.label or "",
         label_position=sh.label_position,
         z=sh.z,
+        group_id=sh.group_id if group_id is None else group_id,
     )
 
 
@@ -1836,6 +1841,8 @@ def admin_add_step(
     transition_mode: str = Form(DEFAULT_TRANSITION_MODE),
     # The tour's revision: adding a step changes the tour's structure.
     expected_revision: Optional[int] = Form(None, ge=0),
+    *,
+    request: Request,
     admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
@@ -1884,6 +1891,9 @@ def admin_add_step(
             status_code=422, detail=f"shapes_l0 payload is invalid: {exc.errors()}"
         )
     _check_annotation_lists(parsed_pins, parsed_shapes)
+    # A duplicate made by an outdated editor carries its rewrite of the step.
+    if parsed_pins or parsed_shapes:
+        _check_editor_format(request, db, tour_id)
 
     new_rev = _bump_revision(db, Tour, tour_id, expected_revision)
     if new_rev is None:
@@ -2051,6 +2061,7 @@ def admin_update_step(
     tour_id: int,
     step_id: int,
     body: StepUpdateIn,
+    request: Request,
     admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
@@ -2059,6 +2070,8 @@ def admin_update_step(
         raise HTTPException(status_code=404, detail="Tour not found")
     s = _step_in_tour_or_404(db, tour_id, step_id)
     _check_annotation_lists(body.pins, body.shapes_l0)
+    if body.pins is not None or body.shapes_l0 is not None:
+        _check_editor_format(request, db, tour_id)
     # The step editor requires a label. Checked here, not on StepUpdateIn
     # (which bundle restore reuses): create, duplicate and restore still allow
     # an empty label, and a step stored without one stays writable by anything
@@ -2147,6 +2160,56 @@ def admin_update_step(
     return JSONResponse({"ok": True, "revision": new_rev, "step": out})
 
 
+# The tour editor's annotation format, sent by the editor as the
+# X-Tour-Editor-Format header on every write that carries annotations. 2 added
+# annotation groups and the line / bracket kinds. An editor that predates a
+# format rewrites what it doesn't know as it saves (it drops group ids and
+# draws a line as a rectangle), so a tab left open across an upgrade must
+# reload before it writes. Bump with the frontend's TOUR_EDITOR_FORMAT
+# (lib/api/tours) whenever the editor would otherwise lose new fields.
+TOUR_EDITOR_FORMAT = 2
+EDITOR_FORMAT_HEADER = "X-Tour-Editor-Format"
+
+
+def _tour_uses_new_annotations(db: Session, tour_id: int) -> bool:
+    """Whether any step of the tour holds what an editor before format 2
+    would lose on its next save: a grouped annotation, a line or a bracket."""
+    step_ids = select(Step.id).where(Step.tour_id == tour_id)
+    shape = db.execute(
+        select(StepShape.id).where(
+            StepShape.step_id.in_(step_ids),
+            (StepShape.group_id != "") | StepShape.kind.in_(("line", "bracket")),
+        ).limit(1)
+    ).first()
+    if shape is not None:
+        return True
+    pin = db.execute(
+        select(StepPin.id).where(StepPin.step_id.in_(step_ids), StepPin.group_id != "").limit(1)
+    ).first()
+    return pin is not None
+
+
+def _check_editor_format(request: Request, db: Session, tour_id: int) -> None:
+    """Refuse an annotation write from an editor older than TOUR_EDITOR_FORMAT.
+
+    An editor that names an older format is refused outright. One that sends
+    no header at all predates the header (or is a script): it is refused only
+    once the tour holds something it would lose, so callers that never
+    touch groups or the new kinds keep working unchanged.
+    """
+    raw = request.headers.get(EDITOR_FORMAT_HEADER)
+    if raw is not None:
+        try:
+            sent = int(raw.strip())
+        except ValueError:
+            sent = 0
+        if sent >= TOUR_EDITOR_FORMAT:
+            return
+    elif not _tour_uses_new_annotations(db, tour_id):
+        return
+    raise api_error(409, EDITOR_OUTDATED_CODE)
+
+
 def _mint_annotation_id(prefix: str, taken: set) -> str:
     # Same "<prefix>-<12 hex>" shape the editor mints (frontend lib/uid), well
     # inside the String(64) pin_id / shape_id columns.
@@ -2157,7 +2220,7 @@ def _mint_annotation_id(prefix: str, taken: set) -> str:
 
 
 def _append_annotation(
-    db: Session, admin: User, tour_id: int, step_id: int,
+    db: Session, admin: User, tour_id: int, step_id: int, request: Request,
     *, pin: Optional[PinItem] = None, shape: Optional[Shape] = None,
 ) -> dict:
     """Append one pin or shape to a step inside the write transaction.
@@ -2170,6 +2233,7 @@ def _append_annotation(
     editor open on the target sees a 409 instead of saving over the new item.
     """
     s = _step_in_tour_or_404(db, tour_id, step_id)
+    _check_editor_format(request, db, tour_id)
     if pin is not None:
         model, id_col, cap, prefix, item = StepPin, StepPin.pin_id, _MAX_STEP_PINS, "pin", pin
     else:
@@ -2197,9 +2261,9 @@ def _append_annotation(
     taken_set = set(taken)
     item_id = item.id if item.id and item.id not in taken_set else _mint_annotation_id(prefix, taken_set)
     if pin is not None:
-        db.add(_pin_row(step_id, pin, pin_id=item_id))
+        db.add(_pin_row(step_id, pin, pin_id=item_id, group_id=""))
     else:
-        db.add(_shape_row(step_id, shape, shape_id=item_id))
+        db.add(_shape_row(step_id, shape, shape_id=item_id, group_id=""))
     # Serialised under the write lock, before the commit (see
     # admin_update_step): exactly the state this append produced.
     db.flush()
@@ -2213,18 +2277,110 @@ def _append_annotation(
     return JSONResponse({"ok": True, "id": item_id, "revision": new_rev, "step": out})
 
 
+@router.post("/api/admin/tours/{tour_id}/steps/{step_id}/annotations")
+def admin_append_step_annotations(
+    tour_id: int,
+    step_id: int,
+    body: AnnotationBatchIn,
+    request: Request,
+    admin: User = Depends(require_staff),
+    db: Session = Depends(get_db),
+):
+    """Append pins and shapes to a step in one write: all of them, or none
+    (the editor's "Copy to next step" for a selection or a group).
+
+    Like the one-item appends (see _append_annotation) this needs no expected
+    revision and still bumps the step's. Item ids the step already uses are
+    re-minted, and every group in the batch becomes a new group of the step,
+    so copying a group twice gives two groups rather than one of double size.
+    """
+    if not body.pins and not body.shapes:
+        raise HTTPException(status_code=422, detail="nothing to append")
+    s = _step_in_tour_or_404(db, tour_id, step_id)
+    _check_editor_format(request, db, tour_id)
+
+    new_rev = _bump_revision(db, Step, step_id, None)
+    if new_rev is None:
+        db.rollback()  # deleted between the read above and the bump
+        raise HTTPException(status_code=404, detail="Step not found")
+    # Read under the lock (see _append_annotation).
+    taken_pins = set(db.execute(select(StepPin.pin_id).where(StepPin.step_id == step_id)).scalars())
+    taken_shapes = set(db.execute(select(StepShape.shape_id).where(StepShape.step_id == step_id)).scalars())
+    if len(taken_pins) + len(body.pins) > _MAX_STEP_PINS:
+        db.rollback()
+        raise api_error(409, ANNOTATION_LIMIT_CODE, max=_MAX_STEP_PINS)
+    if len(taken_shapes) + len(body.shapes) > _MAX_STEP_SHAPES:
+        db.rollback()
+        raise api_error(409, ANNOTATION_LIMIT_CODE, max=_MAX_STEP_SHAPES)
+    new_points = freehand_point_count(body.shapes)
+    if new_points:
+        tour_points, step_points = _stored_point_counts(db, tour_id, step_id)
+        if step_points + new_points > _MAX_STEP_FREEHAND_POINTS:
+            db.rollback()
+            raise api_error(409, POINT_BUDGET_CODE, max=_MAX_STEP_FREEHAND_POINTS)
+        if tour_points + new_points > _MAX_TOUR_FREEHAND_POINTS:
+            raise _tour_point_budget_error(db)
+
+    taken_groups = set(db.execute(
+        select(StepPin.group_id).where(StepPin.step_id == step_id, StepPin.group_id != "")
+    ).scalars()) | set(db.execute(
+        select(StepShape.group_id).where(StepShape.step_id == step_id, StepShape.group_id != "")
+    ).scalars())
+    group_map: dict[str, str] = {}
+    # A group needs two members: one that arrives alone is appended ungrouped.
+    members: dict[str, int] = {}
+    for item in [*body.pins, *body.shapes]:
+        if item.group_id:
+            members[item.group_id] = members.get(item.group_id, 0) + 1
+
+    def new_group(gid: str) -> str:
+        if not gid or members.get(gid, 0) < 2:
+            return ""
+        if gid not in group_map:
+            group_map[gid] = _mint_annotation_id("grp", taken_groups)
+            taken_groups.add(group_map[gid])
+        return group_map[gid]
+
+    def new_id(item_id: str, prefix: str, taken: set) -> str:
+        out = item_id if item_id and item_id not in taken else _mint_annotation_id(prefix, taken)
+        taken.add(out)
+        return out
+
+    pin_ids: list[str] = []
+    for p in body.pins:
+        pid = new_id(p.id, "pin", taken_pins)
+        pin_ids.append(pid)
+        db.add(_pin_row(step_id, p, pin_id=pid, group_id=new_group(p.group_id)))
+    shape_ids: list[str] = []
+    for sh in body.shapes:
+        sid = new_id(sh.id, "shape", taken_shapes)
+        shape_ids.append(sid)
+        db.add(_shape_row(step_id, sh, shape_id=sid, group_id=new_group(sh.group_id)))
+    db.flush()
+    db.expire(s)
+    out = step_to_out(s)
+    db.commit()
+    audit(
+        admin, "tour.step.annotations.append",
+        target=f"{tour_id}/{step_id}", pins=len(pin_ids), shapes=len(shape_ids), groups=len(group_map),
+    )
+    return JSONResponse({"ok": True, "pins": pin_ids, "shapes": shape_ids, "revision": new_rev, "step": out})
+
+
 @router.post("/api/admin/tours/{tour_id}/steps/{step_id}/pins")
 def admin_append_step_pin(
     tour_id: int,
     step_id: int,
     body: PinItem,
+    request: Request,
     admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     """Atomically append one pin (validated as in the PATCH). An empty or
     already-used ``id`` is replaced by a fresh one; the response carries the
-    id used, the step's new revision and the updated step."""
-    return _append_annotation(db, admin, tour_id, step_id, pin=body)
+    id used, the step's new revision and the updated step. One item is no
+    group, so the pin is appended ungrouped."""
+    return _append_annotation(db, admin, tour_id, step_id, request, pin=body)
 
 
 @router.post("/api/admin/tours/{tour_id}/steps/{step_id}/shapes")
@@ -2232,8 +2388,9 @@ def admin_append_step_shape(
     tour_id: int,
     step_id: int,
     body: Shape,
+    request: Request,
     admin: User = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
     """Atomically append one shape; see admin_append_step_pin."""
-    return _append_annotation(db, admin, tour_id, step_id, shape=body)
+    return _append_annotation(db, admin, tour_id, step_id, request, shape=body)

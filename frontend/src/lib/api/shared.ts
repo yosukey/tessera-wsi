@@ -343,16 +343,18 @@ export type AdminRequestInit = {
   signal?: AbortSignal
   cache?: RequestCache
   keepalive?: boolean
+  // Extra request headers (the auth and content-type headers are set here).
+  headers?: Record<string, string>
 }
 
 // fetch() with the staff token attached. A non-2xx answer throws the typed
 // error throwApi derives from it, `fallback` being the message of last resort.
 export async function adminFetch(url: string, fallback: string, init: AdminRequestInit = {}): Promise<Response> {
-  const { body, ...rest } = init
+  const { body, headers, ...rest } = init
   const json = body !== undefined && !(body instanceof FormData)
   const r = await fetch(url, {
     ...rest,
-    headers: authHeaders(json ? { 'Content-Type': 'application/json' } : {}),
+    headers: authHeaders({ ...(headers ?? {}), ...(json ? { 'Content-Type': 'application/json' } : {}) }),
     body: json ? JSON.stringify(body) : (body as FormData | undefined),
   })
   if (!r.ok) await throwApi(r, fallback)
@@ -375,8 +377,9 @@ export async function adminSend<T = any>(
   url: string,
   body: FormData | object | undefined,
   fallback: string,
+  headers?: Record<string, string>,
 ): Promise<T> {
-  const r = await adminFetch(url, fallback, { method, body })
+  const r = await adminFetch(url, fallback, { method, body, headers })
   return r.json() as Promise<T>
 }
 

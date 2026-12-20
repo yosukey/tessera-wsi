@@ -9,7 +9,17 @@ import {
 import type { PinColorName } from './tourPins'
 
 export const SHAPE_LABEL_POSITIONS: ShapeLabelPosition[] = ['above', 'below', 'center']
-export const SHAPE_KINDS: ShapeKind[] = ['rect', 'circle', 'freehand']
+export const SHAPE_KINDS: ShapeKind[] = ['rect', 'circle', 'freehand', 'line', 'bracket']
+
+// Kinds drawn through their `points`: a stroke, a line's two ends, a
+// bracket's four corners. rect / circle are their box alone. Mirrors
+// schemas.POINT_SHAPE_KINDS.
+export function isPointShapeKind(kind: ShapeKind): boolean {
+  return kind === 'freehand' || kind === 'line' || kind === 'bracket'
+}
+
+// Kinds whose geometry is exactly so many vertices (schemas.SHAPE_KIND_POINT_COUNTS).
+export const SHAPE_KIND_POINT_COUNTS: Partial<Record<ShapeKind, number>> = { line: 2, bracket: 4 }
 
 export type ShapeColorName = PinColorName
 export const SHAPE_COLORS: Record<ShapeColorName, string> = PIN_COLORS
@@ -22,7 +32,7 @@ export function normalizeShapeLabelPosition(raw: string | undefined | null): Sha
 }
 
 export function normalizeShapeKind(raw: string | undefined | null): ShapeKind {
-  return raw === 'circle' || raw === 'freehand' ? raw : 'rect'
+  return raw === 'circle' || raw === 'freehand' || raw === 'line' || raw === 'bracket' ? raw : 'rect'
 }
 
 // CSS hex color literal (#RGB / #RGBA / #RRGGBB / #RRGGBBAA). Stroke color
@@ -188,13 +198,15 @@ export function findOverCapShape(shapes: Shape[], max: number = MAX_FREEHAND_POI
 // haven't been through the editor yet) so the renderer always sees a
 // canonical Shape. Freehand points are capped at MAX_FREEHAND_POINTS (an
 // error-bounded decimation, not a truncation) so no shape that enters the
-// editor's state can be one the server will refuse to save.
+// editor's state can be one the server will refuse to save. A line or a
+// bracket keeps its vertices as they are: they are its exact geometry.
 export function normalizeShape(raw: Partial<Shape> & {
   id: string
   x: number; y: number; w: number; h: number
 }): Shape {
   const kind = normalizeShapeKind(raw.kind)
-  const points = Array.isArray(raw.points) ? capFreehandPoints(raw.points) : []
+  const rawPoints = Array.isArray(raw.points) ? raw.points : []
+  const points = kind === 'freehand' ? capFreehandPoints(rawPoints) : isPointShapeKind(kind) ? rawPoints : []
   return {
     id: raw.id,
     kind,
@@ -205,7 +217,7 @@ export function normalizeShape(raw: Partial<Shape> & {
     stroke_color: raw.stroke_color || 'red',
     fill_enabled: typeof raw.fill_enabled === 'boolean' ? raw.fill_enabled : false,
     fill_opacity: typeof raw.fill_opacity === 'number' ? raw.fill_opacity : DEFAULT_FILL_OPACITY,
-    points: kind === 'freehand' ? points : [],
+    points,
     // Freehand smoothing defaults on: a draft without the field is treated as
     // smoothed, matching the DB column default.
     smoothing: typeof raw.smoothing === 'boolean' ? raw.smoothing : true,
@@ -214,6 +226,7 @@ export function normalizeShape(raw: Partial<Shape> & {
     // Shapes default to the bottom of the z scale so pins (LAYER_PIN_BASE)
     // paint above them unless explicitly reordered. See lib/tourLayers.
     z: typeof raw.z === 'number' ? raw.z : 0,
+    group_id: typeof raw.group_id === 'string' ? raw.group_id : '',
   }
 }
 
@@ -275,12 +288,16 @@ function hexToRgba(color: string, alpha: number): string {
 //     stay screen-horizontal. null when there is nothing to rotate.
 //   - labelEl / badgeEl: held so applyShapeLabelTransforms can update their
 //     pixel offsets as the rotated AABB changes (rotation OR zoom).
+//   - outline: for a line or bracket, its points as fractions of the box
+//     (0..1). Its turned box can be far larger than the stroke, so label and
+//     badge go by these instead; null for the other kinds.
 export type ShapeOverlay = {
   root: HTMLElement
   labelRotator: HTMLElement | null
   labelEl: HTMLElement | null
   labelPosition: ShapeLabelPosition
   badgeEl: HTMLElement | null
+  outline?: ShapePoint[] | null
 }
 
 // 0×0 anchor at the shape's center. Rotating it by -viewportRotationDeg
@@ -301,7 +318,7 @@ function buildShapeLabelRotator(): HTMLElement {
 // Build the OSD overlay for a shape. `root` is sized by OSD to fit the
 // level-0 bounding box; the optional rotator wraps label/badge so they stay
 // readable and correctly placed against the rotated AABB.
-export function createShapeOverlay(shape: Shape, index: number | null = null): ShapeOverlay {
+export function createShapeOverlay(shape: Shape, index: number | string | null = null): ShapeOverlay {
   const kind = normalizeShapeKind(shape.kind)
   const { stroke, fill } = shapeStyle(shape)
   const labelPosition = normalizeShapeLabelPosition(shape.label_position)
@@ -316,10 +333,11 @@ export function createShapeOverlay(shape: Shape, index: number | null = null): S
     root.style.background = fill
     root.style.pointerEvents = 'none'
     root.style.boxSizing = 'border-box'
-  } else if (kind === 'freehand') {
-    // The outer element occupies the freehand bounding box; the SVG inside
+  } else if (isPointShapeKind(kind)) {
+    // The outer element occupies the shape's bounding box; the SVG inside
     // uses the same bbox as its viewBox so points draw at their level-0
-    // positions and scale together with OSD's overlay sizing.
+    // positions and scale together with OSD's overlay sizing. Lines and
+    // brackets are straight segments: never smoothed, never filled.
     root = document.createElement('div')
     root.style.position = 'relative'
     root.style.pointerEvents = 'none'
@@ -336,14 +354,16 @@ export function createShapeOverlay(shape: Shape, index: number | null = null): S
       svg.style.top = '0'
       svg.style.overflow = 'visible'
       const path = document.createElementNS(ns, 'path')
-      path.setAttribute('d', pointsToSvgPath(points, shape.fill_enabled, shape.smoothing))
+      const freehand = kind === 'freehand'
+      const filled = freehand && shape.fill_enabled
+      path.setAttribute('d', freehand ? pointsToSvgPath(points, filled, shape.smoothing) : straightPath(points, false))
       path.setAttribute('stroke', stroke)
       // Stroke width is in viewBox units, so divide by the (unknown) viewer
       // zoom indirectly via vector-effect: the line stays visually 2px wide
       // regardless of OSD's current zoom level.
       path.setAttribute('stroke-width', '2')
       path.setAttribute('vector-effect', 'non-scaling-stroke')
-      path.setAttribute('fill', shape.fill_enabled ? fill : 'none')
+      path.setAttribute('fill', filled ? fill : 'none')
       path.setAttribute('stroke-linecap', 'round')
       path.setAttribute('stroke-linejoin', 'round')
       svg.appendChild(path)
@@ -359,18 +379,120 @@ export function createShapeOverlay(shape: Shape, index: number | null = null): S
   }
 
   if (!labelEl && !badgeEl) {
-    return { root, labelRotator: null, labelEl: null, labelPosition, badgeEl: null }
+    return { root, labelRotator: null, labelEl: null, labelPosition, badgeEl: null, outline: null }
   }
 
   const rotator = buildShapeLabelRotator()
   if (labelEl) rotator.appendChild(labelEl)
   if (badgeEl) rotator.appendChild(badgeEl)
   root.appendChild(rotator)
-  return { root, labelRotator: rotator, labelEl, labelPosition, badgeEl }
+  const points = Array.isArray(shape.points) ? shape.points : []
+  let outline: ShapePoint[] | null = (kind === 'line' || kind === 'bracket') && points.length >= 2
+    ? points.map((p) => ({
+      x: shape.w > 0 ? (p.x - shape.x) / shape.w : 0.5,
+      y: shape.h > 0 ? (p.y - shape.y) / shape.h : 0.5,
+    }))
+    : null
+  // A box too small for its points (stored data the editor never makes)
+  // gives no usable fractions: place by the box instead.
+  if (outline && !outline.every((f) => Number.isFinite(f.x) && Number.isFinite(f.y))) outline = null
+  return { root, labelRotator: rotator, labelEl, labelPosition, badgeEl, outline }
+}
+
+// The shape's extent on screen, in pixels from its center (the rotator's
+// origin): its box turned by the view, or a line's or bracket's own points.
+function screenExtent(overlay: ShapeOverlay, W: number, H: number, rad: number) {
+  const c = Math.abs(Math.cos(rad))
+  const s = Math.abs(Math.sin(rad))
+  const hw = (W * c + H * s) / 2
+  const hh = (W * s + H * c) / 2
+  if (!overlay.outline || !overlay.outline.length) return { left: -hw, right: hw, top: -hh, bottom: hh }
+  // The root turns by the view's rotation (CSS rotate: clockwise, y down).
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+  for (const f of overlay.outline) {
+    const lx = (f.x - 0.5) * W
+    const ly = (f.y - 0.5) * H
+    const sx = lx * cos - ly * sin
+    const sy = lx * sin + ly * cos
+    left = Math.min(left, sx)
+    right = Math.max(right, sx)
+    top = Math.min(top, sy)
+    bottom = Math.max(bottom, sy)
+  }
+  return { left, right, top, bottom }
+}
+
+// A CSS pixel length, rounded off to a hundredth.
+function px(v: number): string {
+  return `${Math.round(v * 100) / 100}px`
 }
 
 // Pixel gap between the rotated AABB edge and the label/badge.
 const SHAPE_LABEL_PAD = 4
+
+// What placing a shape's label and badge reads from the page. Each read can
+// force a layout once anything has been written, so a batch reads every
+// overlay's before it writes any (applyShapeLabelTransformsAll).
+type ShapeLabelMeasure = { W: number; H: number; labelW: number; labelH: number }
+
+function measureShapeLabel(overlay: ShapeOverlay): ShapeLabelMeasure | null {
+  if (!overlay.labelRotator) return null
+  const W = overlay.root.offsetWidth
+  const H = overlay.root.offsetHeight
+  // OSD may not have sized the overlay yet on first paint; bail and rely on
+  // the next 'update-viewport' tick to re-run with valid dimensions.
+  if (W === 0 && H === 0) return null
+  const labelW = overlay.labelEl ? overlay.labelEl.offsetWidth : 0
+  const labelH = overlay.labelEl ? overlay.labelEl.offsetHeight : 0
+  return { W, H, labelW, labelH }
+}
+
+function placeShapeLabel(overlay: ShapeOverlay, m: ShapeLabelMeasure, viewportRotationDeg: number): void {
+  const rotator = overlay.labelRotator
+  if (!rotator) return
+  const theta = normalizeRotationDeg(viewportRotationDeg)
+  rotator.style.transform = theta === 0 ? '' : `rotate(${-theta}deg)`
+
+  const rad = (theta * Math.PI) / 180
+  const ext = screenExtent(overlay, m.W, m.H, rad)
+  const cx = (ext.left + ext.right) / 2
+  const cy = (ext.top + ext.bottom) / 2
+
+  if (overlay.labelEl) {
+    const el = overlay.labelEl
+    el.style.left = px(cx)
+    if (overlay.labelPosition === 'below') {
+      el.style.top = px(ext.bottom + SHAPE_LABEL_PAD)
+      el.style.transform = 'translate(-50%, 0%)'
+    } else if (overlay.labelPosition === 'center') {
+      el.style.top = px(cy)
+      el.style.transform = 'translate(-50%, -50%)'
+    } else {
+      el.style.top = px(ext.top - SHAPE_LABEL_PAD)
+      el.style.transform = 'translate(-50%, -100%)'
+    }
+  }
+
+  if (overlay.badgeEl) {
+    const el = overlay.badgeEl
+    const badgeBottom = ext.top - SHAPE_LABEL_PAD
+    let right = ext.left - SHAPE_LABEL_PAD
+    // A label wider than the shape (a bracket's spine, a short stroke, a
+    // level line) would run under the badge: above the shape, or in its
+    // middle when the shape is too thin for the label to clear the badge's
+    // line. Keep the badge left of it.
+    const besideBadge = overlay.labelPosition === 'above'
+      || (overlay.labelPosition === 'center' && cy - m.labelH / 2 < badgeBottom)
+    if (overlay.labelEl && besideBadge) {
+      right = Math.min(right, cx - m.labelW / 2 - SHAPE_LABEL_PAD)
+    }
+    el.style.left = px(right)
+    el.style.top = px(badgeBottom)
+    el.style.transform = 'translate(-100%, -100%)'
+  }
+}
 
 // Update the label rotator and its children to track the shape's rotated
 // axis-aligned bounding box in screen pixels. Called after render and on
@@ -380,53 +502,27 @@ export function applyShapeLabelTransforms(
   overlay: ShapeOverlay,
   viewportRotationDeg: number,
 ): void {
-  const rotator = overlay.labelRotator
-  if (!rotator) return
-  const W = overlay.root.offsetWidth
-  const H = overlay.root.offsetHeight
-  // OSD may not have sized the overlay yet on first paint; bail and rely on
-  // the next 'update-viewport' tick to re-run with valid dimensions.
-  if (W === 0 && H === 0) return
+  const m = measureShapeLabel(overlay)
+  if (m) placeShapeLabel(overlay, m, viewportRotationDeg)
+}
 
-  const theta = normalizeRotationDeg(viewportRotationDeg)
-  rotator.style.transform = theta === 0 ? '' : `rotate(${-theta}deg)`
-
-  const rad = (theta * Math.PI) / 180
-  const c = Math.abs(Math.cos(rad))
-  const s = Math.abs(Math.sin(rad))
-  const hwRot = (W * c + H * s) / 2
-  const hhRot = (W * s + H * c) / 2
-
-  if (overlay.labelEl) {
-    const el = overlay.labelEl
-    if (overlay.labelPosition === 'below') {
-      el.style.left = '0px'
-      el.style.top = `${hhRot + SHAPE_LABEL_PAD}px`
-      el.style.transform = 'translate(-50%, 0%)'
-    } else if (overlay.labelPosition === 'center') {
-      el.style.left = '0px'
-      el.style.top = '0px'
-      el.style.transform = 'translate(-50%, -50%)'
-    } else {
-      el.style.left = '0px'
-      el.style.top = `${-(hhRot + SHAPE_LABEL_PAD)}px`
-      el.style.transform = 'translate(-50%, -100%)'
-    }
-  }
-
-  if (overlay.badgeEl) {
-    const el = overlay.badgeEl
-    el.style.left = `${-(hwRot + SHAPE_LABEL_PAD)}px`
-    el.style.top = `${-(hhRot + SHAPE_LABEL_PAD)}px`
-    el.style.transform = 'translate(-100%, -100%)'
-  }
+// The same for many overlays at once: every read first, then every write,
+// so a step's thousand shapes cost one layout rather than one each.
+export function applyShapeLabelTransformsAll(
+  overlays: readonly ShapeOverlay[],
+  viewportRotationDeg: number,
+): void {
+  const measures = overlays.map(measureShapeLabel)
+  overlays.forEach((overlay, i) => {
+    const m = measures[i]
+    if (m) placeShapeLabel(overlay, m, viewportRotationDeg)
+  })
 }
 
 function pointsToSvgPath(points: ShapePoint[], closed: boolean, smooth: boolean): string {
   if (!points.length) return ''
-  // Straight polyline: explicit opt-out, or too few points to smooth.
-  if (!smooth || points.length < 3) return straightPath(points, closed)
-  return smoothSvgPath(points, closed)
+  const drawn = freehandDrawnPoints(points, closed, smooth)
+  return drawn === points ? straightPath(points, closed) : catmullRomPath(drawn, closed)
 }
 
 function straightPath(points: ShapePoint[], closed: boolean): string {
@@ -458,19 +554,23 @@ const MAX_SMOOTH_POINTS = 2000 // cap resample density so huge strokes stay chea
 // than this, so their staircase removal is unaffected.
 const MIN_SMOOTH_POINTS = 64
 
-function smoothSvgPath(points: ShapePoint[], closed: boolean): string {
+// The vertices a freehand stroke is drawn through: the stored points
+// themselves for a straight polyline (smoothing off, or too few points to
+// smooth), else the low-passed samples the spline threads. Picking on the
+// canvas follows the same line.
+export function freehandDrawnPoints(points: ShapePoint[], closed: boolean, smooth: boolean): ShapePoint[] {
+  if (!smooth || points.length < 3) return points
   // Estimate the draw-time quantization scale from the vertex spacing. It is
   // ~1 draw-screen-pixel, so it auto-scales the smoothing: strokes drawn at low
   // zoom (large spacing, bad staircase) get strong smoothing, strokes drawn at
   // high zoom (dense points, already clean) get light smoothing.
   const spacing = estimateSpacing(points)
-  if (spacing <= 0) return straightPath(points, closed) // all-coincident/degenerate
+  if (spacing <= 0) return points // all-coincident/degenerate
   // Uniform arc-length resampling makes the low-pass isotropic along the curve
   // regardless of how unevenly the pointer sampling landed.
   const uniform = resampleUniform(points, spacing, closed)
-  if (uniform.length < 3) return straightPath(points, closed)
-  const smoothed = lowPass(uniform, SMOOTH_RADIUS, SMOOTH_PASSES, closed)
-  return catmullRomPath(smoothed, closed)
+  if (uniform.length < 3) return points
+  return lowPass(uniform, SMOOTH_RADIUS, SMOOTH_PASSES, closed)
 }
 
 // Median of the non-zero vertex gaps (robust to duplicate/coincident points).

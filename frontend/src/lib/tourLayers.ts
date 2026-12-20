@@ -49,7 +49,7 @@ export type LayerMove = 'front' | 'back' | 'forward' | 'backward'
 // editor's #N badges and card order stay stable) — only the z field changes.
 // Re-packing to dense, unique integers is what makes "move one step" a clean
 // swap on the next call: no ties to disambiguate.
-function applyOrder(
+export function applyOrder(
   pins: PinItem[],
   shapes: Shape[],
   ordered: OrderedAnnotation[],

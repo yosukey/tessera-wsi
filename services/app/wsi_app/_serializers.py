@@ -278,6 +278,7 @@ def _shape_out(sh, points) -> Dict:
         "label": sh.label,
         "label_position": sh.label_position,
         "z": sh.z,
+        "group_id": sh.group_id or "",
     }
 
 
@@ -309,6 +310,7 @@ def _step_out(s: Step, shapes) -> Dict:
             "rotation_deg": p.rotation_deg,
             "label": p.label,
             "z": p.z,
+            "group_id": p.group_id or "",
         }
         for p in s.pins
     ]

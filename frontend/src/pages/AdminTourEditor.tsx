@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router'
 import SafeMarkdown from '../components/SafeMarkdown'
 import ImageAdjustControls from '../components/ImageAdjustControls'
@@ -8,7 +9,9 @@ import MouseCoordsOverlay from '../components/MouseCoordsOverlay'
 import TourAssetsPanel from '../components/admin/TourAssetsPanel'
 import TourPublicUrl from '../components/admin/TourPublicUrl'
 import TourStepEditForm from '../components/admin/TourStepEditForm'
+import TourEditSaveBar from '../components/admin/TourEditSaveBar'
 import TourMetadataModal from '../components/admin/TourMetadataModal'
+import { ColorDraftContext } from '../components/admin/colorDraft'
 import { LinkButton, VisibilitySelect } from '../components/ui'
 import { Visibility, VisibilityError, applyVisibility, visibilityOf } from '../lib/visibility'
 import { apiErrorMessage } from '../lib/admin/apiError'
@@ -34,8 +37,7 @@ import {
   TourDetail,
   TourSummary,
   adminAddStep,
-  adminAppendStepPin,
-  adminAppendStepShape,
+  adminAppendStepAnnotations,
   adminDeleteStep,
   adminDeleteTour,
   adminGetSlide,
@@ -59,8 +61,10 @@ import {
 import { DEFAULT_PIN_SHAPE, normalizePinShape, normalizeRotationDeg } from '../lib/tourPins'
 import { MAX_FREEHAND_POINTS, findOverCapShape, normalizeShape } from '../lib/tourShapes'
 import { LAYER_PIN_BASE, nextPinZ } from '../lib/tourLayers'
-import { fovFromPhysical, fovToPhysical } from '../lib/tourStepView'
+import { annotationKey, annotationNumbers, annotationRows, expandKeys, openGroupId } from '../lib/tourAnnotationList'
+import { addToGroup, normalizeGroups } from '../lib/tourGroups'
 import { slidePixelSize } from '../lib/scalebar'
+import { FALLBACK_MPP, fovFromPhysical, fovToPhysical } from '../lib/tourStepView'
 import {
   type EditState,
   type Step,
@@ -73,6 +77,11 @@ import {
   resolveStepSave,
   stepPins,
 } from '../lib/tourEditHelpers'
+
+// Ctrl+S, or ⌘+S on a Mac.
+function isSaveShortcut(e: KeyboardEvent): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's'
+}
 
 export default function AdminTourEditor() {
   const { t } = useI18n()
@@ -100,6 +109,24 @@ export default function AdminTourEditor() {
   const [editState, setEditState] = useState<EditState | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<number | null>(null)
   const [pendingPinShape, setPendingPinShape] = useState<PinShape | null>(null)
+  // The open step's annotation list (lib/tourAnnotationList keys): the rows
+  // ticked for a bulk action (also outlined on the canvas) and the one row
+  // whose details are open. Both reset whenever the editor opens or closes.
+  const [selectedAnnotationKeys, setSelectedAnnotationKeys] = useState<string[]>([])
+  const [openAnnotationKey, setOpenAnnotationKey] = useState<string | null>(null)
+  // Counts canvas picks, so picking the open row again still shows it.
+  const [annotationReveal, setAnnotationReveal] = useState(0)
+  // The list row under the pointer, which glows on the canvas.
+  const [hoverAnnotationKey, setHoverAnnotationKey] = useState<string | null>(null)
+  // The group a newly placed annotation joins ("Draw into this group"), or
+  // null. Mirrored in a ref for the viewer's placement callbacks.
+  const [drawIntoGroupId, setDrawIntoGroupId] = useState<string | null>(null)
+  const drawIntoGroupRef = useRef<string | null>(null)
+  useLayoutEffect(() => { drawIntoGroupRef.current = drawIntoGroupId }, [drawIntoGroupId])
+  // The open step's label field (Save brings a blank one into view) and its
+  // card (the save bar's "Editing …" scrolls back to it).
+  const stepLabelInputRef = useRef<HTMLInputElement>(null)
+  const editingCardRef = useRef<HTMLDivElement>(null)
   // Whether the top-left nav overlay (dashboard link, title, visibility,
   // preview, delete, public URL) is expanded. Default expanded so the controls
   // are discoverable; collapsing shrinks it to a small chip so the operator can
@@ -170,13 +197,30 @@ export default function AdminTourEditor() {
   const selected = useMemo(() => sortedSteps.find((s) => s.id === selectedStepId) || null, [sortedSteps, selectedStepId])
   const editingStep = useMemo(() => sortedSteps.find((s) => s.id === editingStepId) || null, [sortedSteps, editingStepId])
 
+  // The colour boxes of the open editor holding a code not yet applied, by
+  // box (each reports its own: see ColorDraftContext).
+  const [colorDrafts, setColorDrafts] = useState<ReadonlySet<string>>(() => new Set())
+  const reportColorDraft = useCallback((box: string, pending: boolean) => {
+    setColorDrafts((prev) => {
+      if (prev.has(box) === pending) return prev
+      const next = new Set(prev)
+      if (pending) next.add(box)
+      else next.delete(box)
+      return next
+    })
+  }, [])
+  // Live mirror for saveEdit's continuation (see editStateRef).
+  const colorDraftsRef = useRef(colorDrafts)
+  useLayoutEffect(() => { colorDraftsRef.current = colorDrafts }, [colorDrafts])
+
   // Unsaved-changes guard, per source: an open step editor that diverges from
-  // its saved baseline, the inline title editor diverging from the saved
-  // title, and the metadata dialog holding unsaved picks. Kept apart so each
-  // prompt names what would actually be lost.
+  // its saved baseline (or holds a colour code not yet applied), the inline
+  // title editor diverging from the saved title, and the metadata dialog
+  // holding unsaved picks. Kept apart so each prompt names what would
+  // actually be lost.
   const stepDirty = useMemo(
-    () => !!editState && editBaseline !== null && JSON.stringify(editState) !== editBaseline,
-    [editState, editBaseline],
+    () => !!editState && editBaseline !== null && (JSON.stringify(editState) !== editBaseline || colorDrafts.size > 0),
+    [editState, editBaseline, colorDrafts],
   )
   const titleDirty = editingTitle !== null && editingTitle !== (tour?.title ?? '')
   const isDirty = stepDirty || titleDirty || metadataDirty
@@ -221,6 +265,48 @@ export default function AdminTourEditor() {
     return !stepDirty || confirm(t('adminTour.discardChangesConfirm'))
   }
 
+  // The canvas outlines every annotation the ticked rows stand for (a group's
+  // row, all its members), and numbers the members of the open group.
+  const annotationListRows = useMemo(
+    () => (editState ? annotationRows(editState.pins, editState.shapes_l0) : []),
+    [editState],
+  )
+  const highlightedAnnotationKeys = useMemo(
+    () => (editState ? expandKeys(editState.pins, editState.shapes_l0, selectedAnnotationKeys) : []),
+    [editState, selectedAnnotationKeys],
+  )
+  const openAnnotationGroup = openGroupId(annotationListRows, openAnnotationKey)
+  const hoveredAnnotationKeys = useMemo(
+    () => (editState && hoverAnnotationKey ? expandKeys(editState.pins, editState.shapes_l0, [hoverAnnotationKey]) : []),
+    [editState, hoverAnnotationKey],
+  )
+  // An annotation clicked on the canvas. Shift / Ctrl / ⌘ adds its row to
+  // (or takes it from) the selection. A plain click opens its row; a member
+  // of a group opens the group first, then, clicked again, its own row.
+  function pickAnnotation(key: string, additive: boolean) {
+    const state = editStateRef.current
+    if (!state) return
+    const row = annotationRows(state.pins, state.shapes_l0)
+      .find((r) => r.key === key || (r.kind === 'group' && r.members.some((m) => m.key === key)))
+    if (!row) return
+    if (additive) {
+      setSelectedAnnotationKeys((prev) => (prev.includes(row.key) ? prev.filter((k) => k !== row.key) : [...prev, row.key]))
+      return
+    }
+    setOpenAnnotationKey((prev) => {
+      if (row.kind !== 'group') return key
+      const groupOpen = prev === row.key || row.members.some((m) => m.key === prev)
+      return groupOpen ? key : row.key
+    })
+    setAnnotationReveal((n) => n + 1)
+  }
+  // "Draw into this group" ends with the group (ungrouped, deleted, reloaded).
+  useEffect(() => {
+    if (drawIntoGroupId && !annotationListRows.some((r) => r.kind === 'group' && r.groupId === drawIntoGroupId)) {
+      setDrawIntoGroupId(null)
+    }
+  }, [drawIntoGroupId, annotationListRows])
+
   const viewer = useTourViewer({
     tour,
     slide,
@@ -228,24 +314,39 @@ export default function AdminTourEditor() {
     selectedStep: selected,
     editState,
     editingStep,
+    highlightKeys: highlightedAnnotationKeys,
+    openGroupId: openAnnotationGroup,
+    hoverKeys: hoveredAnnotationKeys,
+    onPickAnnotation: pickAnnotation,
     onAddPin: (x, y) => {
+      const id = makePinId()
+      const group = drawIntoGroupRef.current ?? ''
       setEditState((prev) => prev ? {
         ...prev,
-        pins: [...prev.pins, {
-          id: makePinId(),
-          x, y,
-          shape: pendingPinShape ?? DEFAULT_PIN_SHAPE, color: 'red', rotation_deg: 0, label: '',
-          // New pins land on top of every existing annotation.
-          z: nextPinZ(prev.pins, prev.shapes_l0),
-        }],
+        // New pins land on top of every existing annotation; drawn into a
+        // group, on top of the group's members instead.
+        ...addToGroup(prev.pins, prev.shapes_l0, {
+          kind: 'pin',
+          item: {
+            id,
+            x, y,
+            shape: pendingPinShape ?? DEFAULT_PIN_SHAPE, color: 'red', rotation_deg: 0, label: '',
+            z: nextPinZ(prev.pins, prev.shapes_l0),
+            group_id: '',
+          },
+        }, group),
       } : prev)
       setPendingPinShape(null)
+      // Open the new pin's details, ready for its label.
+      setOpenAnnotationKey(annotationKey('pin', id))
     },
     onAddShape: (shape) => {
+      const group = drawIntoGroupRef.current ?? ''
       setEditState((prev) => prev ? ({
         ...prev,
-        shapes_l0: [...prev.shapes_l0, normalizeShape(shape)],
+        ...addToGroup(prev.pins, prev.shapes_l0, { kind: 'shape', item: normalizeShape(shape) }, group),
       }) : prev)
+      setOpenAnnotationKey(annotationKey('shape', shape.id))
     },
   })
 
@@ -345,6 +446,7 @@ export default function AdminTourEditor() {
     setEditingStepId(null)
     setEditState(null)
     setEditBaseline(null)
+    setDrawIntoGroupId(null)
     setEditRevision(null)
     setStepConflict(null)
     viewer.setAddingPin(false)
@@ -352,7 +454,20 @@ export default function AdminTourEditor() {
     viewer.cancelDraft()
     viewer.setPendingPin(null)
     setPendingPinShape(null)
+    setSelectedAnnotationKeys([])
+    setOpenAnnotationKey(null)
+    setHoverAnnotationKey(null)
   }
+  // The open step deleted elsewhere (a reload no longer lists it): close the
+  // editor, which has nothing left to save to, rather than leave it half-open.
+  // Said on a line of its own, which the message of whatever caused the
+  // reload doesn't replace; it goes when a step is opened again.
+  const [editingStepGone, setEditingStepGone] = useState(false)
+  useEffect(() => {
+    if (editingStepId === null || editingStep) return
+    resetEditorState()
+    setEditingStepGone(true)
+  }, [editingStepId, editingStep])
 
   // Stored (reference-unit) FOV -> the physical-µm strings the editor's FOV
   // fields hold (see lib/tourStepView). Square-pixel slides convert by
@@ -447,6 +562,7 @@ export default function AdminTourEditor() {
       x: viewer.pendingPin.x, y: viewer.pendingPin.y,
       shape: DEFAULT_PIN_SHAPE, color: 'red', rotation_deg: 0, label: '',
       z: LAYER_PIN_BASE,
+      group_id: '',
     }] : []
     const payload: any = {
       order,
@@ -500,6 +616,8 @@ export default function AdminTourEditor() {
       rotation_deg: normalizeRotationDeg(p.rotation_deg),
       label: p.label || '',
       z: p.z,
+      // Group ids are per step: the copy keeps its groups as they are.
+      group_id: p.group_id || '',
     }))
     const clonedShapes: Shape[] = (step.shapes_l0 || []).map((s) => ({
       ...normalizeShape(s),
@@ -563,6 +681,7 @@ export default function AdminTourEditor() {
   // conflict, with the server's copy. Disarms every canvas drawing mode.
   function openEditor(step: Step) {
     viewer.resetLastAppliedView()
+    setEditingStepGone(false)
     setEditingStepId(step.id)
     const initial: EditState = {
       label: step.label || '',
@@ -571,16 +690,21 @@ export default function AdminTourEditor() {
       ...fovEditFields(step.rotation_deg ?? 0, step.fov_um_w ?? 0, step.fov_um_h ?? 0),
       center_x: String(step.center_x ?? 0),
       center_y: String(step.center_y ?? 0),
-      pins: stepPins(step).map((p) => ({
-        id: p.id || makePinId(),
-        x: p.x, y: p.y,
-        shape: normalizePinShape(p.shape),
-        color: p.color || 'red',
-        rotation_deg: normalizeRotationDeg(p.rotation_deg),
-        label: p.label || '',
-        z: p.z,
-      })),
-      shapes_l0: (step.shapes_l0 || []).map(normalizeShape),
+      // The group rules hold from the start (members together, no group of
+      // one), so a step stored otherwise doesn't open as already changed.
+      ...normalizeGroups(
+        stepPins(step).map((p) => ({
+          id: p.id || makePinId(),
+          x: p.x, y: p.y,
+          shape: normalizePinShape(p.shape),
+          color: p.color || 'red',
+          rotation_deg: normalizeRotationDeg(p.rotation_deg),
+          label: p.label || '',
+          z: p.z,
+          group_id: p.group_id || '',
+        })),
+        (step.shapes_l0 || []).map(normalizeShape),
+      ),
       transition_mode: normalizeTransitionMode(step.transition_mode),
     }
     setEditState(initial)
@@ -592,6 +716,10 @@ export default function AdminTourEditor() {
     viewer.setAddingShape(null)
     viewer.cancelDraft()
     setPendingPinShape(null)
+    setSelectedAnnotationKeys([])
+    setOpenAnnotationKey(null)
+    setHoverAnnotationKey(null)
+    setDrawIntoGroupId(null)
   }
 
   // `expectedRevision` defaults to the revision the editor holds; "Overwrite
@@ -639,9 +767,13 @@ export default function AdminTourEditor() {
     // way — name it (by its card number) rather than surface a bare 422.
     const overCap = findOverCapShape(editState.shapes_l0)
     if (overCap >= 0) {
+      // A member is named by its number in its group ("#2-1").
+      const shape = editState.shapes_l0[overCap]
+      const number = annotationNumbers(editState.pins, editState.shapes_l0, shape.group_id || null)
+        .get(annotationKey('shape', shape.id))
       setMsg(t('adminTour.shapeTooManyPoints', {
-        index: overCap + 1,
-        count: editState.shapes_l0[overCap].points.length,
+        index: number ?? overCap + 1,
+        count: shape.points.length,
         max: MAX_FREEHAND_POINTS,
       }))
       return
@@ -706,6 +838,7 @@ export default function AdminTourEditor() {
     const live = {
       stepId: editingStepIdRef.current,
       state: editStateRef.current ? JSON.stringify(editStateRef.current) : null,
+      unapplied: colorDraftsRef.current.size > 0,
     }
     const outcome = resolveStepSave(stepId, submitted, live, result)
     if (outcome.close) {
@@ -737,6 +870,74 @@ export default function AdminTourEditor() {
     void saveEdit(stepId, stepConflict.revision ?? null)
   }
 
+  // Save, as the save bar or Ctrl/⌘+S asks. The bar sits away from the
+  // label field, so a blank (required) label is brought into view first —
+  // focusing scrolls it there; saveEdit then refuses the save with a message.
+  function focusStepLabelIfBlank() {
+    if (editStateRef.current && editStateRef.current.label.trim() === '') stepLabelInputRef.current?.focus()
+  }
+  function saveOpenStep() {
+    if (editingStepId === null) return
+    focusStepLabelIfBlank()
+    void saveEdit(editingStepId)
+  }
+  const saveOpenStepRef = useRef(saveOpenStep)
+  saveOpenStepRef.current = saveOpenStep
+  const editorOpen = editingStepId !== null
+  // Opening a step folds the others (see the step list), which moves it:
+  // bring it to the top of the list, where its form has the room.
+  // Its Edit button goes as it opens, and the save bar as it closes: focus
+  // that went with them (a keyboard user's) moves to the open step, and
+  // back to the step's Edit button, rather than to the top of the page.
+  const lastEditingStepIdRef = useRef<number | null>(null)
+  useEffect(() => {
+    const focusLost = () => !document.activeElement || document.activeElement === document.body
+    if (editingStepId === null) {
+      const closed = lastEditingStepIdRef.current
+      lastEditingStepIdRef.current = null
+      if (closed !== null && focusLost()) {
+        document.querySelector<HTMLElement>(`[data-step-edit="${closed}"]`)?.focus({ preventScroll: true })
+      }
+      return
+    }
+    lastEditingStepIdRef.current = editingStepId
+    editingCardRef.current?.scrollIntoView?.({ block: 'start' })
+    if (focusLost()) editingCardRef.current?.focus({ preventScroll: true })
+  }, [editingStepId])
+  useEffect(() => {
+    if (!editorOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (!isSaveShortcut(e)) return
+      // A step is open: never the browser's "Save page as…".
+      e.preventDefault()
+      // The metadata dialog sits over the step; its changes are its own. A
+      // held key saves once.
+      if (metadataOpen || e.repeat) return
+      // A field that applies its value as focus leaves it (marked
+      // data-commit-on-blur: a colour typed as a code) has not yet when the
+      // keys are pressed in it: let it, then save what it applied. Focus goes
+      // back to it. Other fields are left alone: a blur would scroll a long
+      // single-line value back to its start.
+      const focused = document.activeElement
+      if (focused instanceof HTMLElement && focused.matches('[data-commit-on-blur]')) {
+        flushSync(() => focused.blur())
+        focused.focus({ preventScroll: true })
+      }
+      saveOpenStepRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [editorOpen, metadataOpen])
+  // A save closes the step, and with it the listener above: a key still held
+  // would then repeat into the browser's "Save page as…". Swallow repeats.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat && isSaveShortcut(e)) e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   function nextStepAfter(stepId: number | null): Step | null {
     if (stepId == null) return null
     const idx = sortedSteps.findIndex((st) => st.id === stepId)
@@ -744,22 +945,36 @@ export default function AdminTourEditor() {
     return sortedSteps[idx + 1]
   }
 
-  // "Copy to next step". The server appends the item inside its own write
-  // transaction (and mints a fresh id for the empty one sent here), so copies
+  // "Copy to next step". The server appends the items inside one write
+  // transaction (and mints fresh ids for the empty ones sent here), so copies
   // racing on one target — clicked in quick succession here, or made from
   // another window — all land, and nothing else on the target is touched.
   // A client-side read-modify-write of the whole list would need a per-target
   // queue and a re-read before every copy and still lose items to other
-  // tabs.
-  async function copyAnnotationToNextStep(item: { pin: PinItem } | { shape: Shape }) {
-    // The target is fixed at click time: "the next step" as the author saw it.
+  // tabs. Several items, a group's members included, go in one request.
+  async function copyAnnotationsToNextStep(keys: string[]) {
+    // The target and the items are fixed at click time: "the next step" and
+    // the annotations as the author saw them. `keys` are rows of the list: a
+    // group's stands for every member.
     const next = nextStepAfter(editingStepId)
-    if (!next) return
+    const state = editStateRef.current
+    if (!next || !state || keys.length === 0) return
+    const wanted = new Set(expandKeys(state.pins, state.shapes_l0, keys))
+    const pins = state.pins.filter((p) => wanted.has(annotationKey('pin', p.id)))
+    const shapes = state.shapes_l0.filter((sh) => wanted.has(annotationKey('shape', sh.id)))
+    const count = pins.length + shapes.length
+    if (count === 0) return
+    // One annotation copied alone (a member taken from its group) is no
+    // group in the next step. The server re-mints every group it is sent, so
+    // a group copied twice becomes two groups.
+    const ungrouped = count === 1
     setMsg('')
     try {
-      const res = 'pin' in item
-        ? await adminAppendStepPin(tid, next.id, { ...item.pin, id: '' })
-        : await adminAppendStepShape(tid, next.id, normalizeShape({ ...item.shape, id: '' }))
+      // One write: everything lands, or nothing does.
+      const res = await adminAppendStepAnnotations(tid, next.id, {
+        pins: pins.map((p) => ({ ...p, id: '', ...(ungrouped ? { group_id: '' } : {}) })),
+        shapes: shapes.map((sh) => normalizeShape({ ...sh, id: '', ...(ungrouped ? { group_id: '' } : {}) })),
+      })
       // The response carries the updated target; mergeStep keeps the newest
       // revision, so responses arriving out of order can't drop a copy from
       // the list either. No reload needed.
@@ -769,7 +984,11 @@ export default function AdminTourEditor() {
       setMsg(isApiCodeError(err) ? apiErrorMessage(err, t) : t('adminTour.copyToNextFailed'))
       return
     }
-    setMsg(t('pin' in item ? 'adminTour.pinCopiedToNext' : 'adminTour.shapeCopiedToNext'))
+    if (count === 1) {
+      setMsg(t(pins.length === 1 ? 'adminTour.pinCopiedToNext' : 'adminTour.shapeCopiedToNext'))
+    } else {
+      setMsg(t('adminTour.annot.copiedToNext', { count }))
+    }
   }
 
   async function moveStep(stepId: number, direction: -1 | 1) {
@@ -1143,6 +1362,7 @@ export default function AdminTourEditor() {
           {selected && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.85 }}>{t('adminTour.selectedStep', { order: selected.order, label: selected.label || t('adminTour.untitledItem') })}</div>}
           {viewer.pendingPin && <div style={{ fontSize: 12, marginTop: 6 }}>{t('adminTour.pinSelected', { x: viewer.pendingPin.x.toFixed(0), y: viewer.pendingPin.y.toFixed(0) })}</div>}
           {msg && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>{msg}</div>}
+          {editingStepGone && <div role="status" style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>{t('adminTour.editingStepGone')}</div>}
           <div style={{ fontSize: 12, marginTop: 8, opacity: 0.7 }}>
             {t('adminTour.tip')}
           </div>
@@ -1160,10 +1380,31 @@ export default function AdminTourEditor() {
           />
 
           <h3 style={{ marginTop: 18 }}>{t('adminTour.stepsTitle')}</h3>
-          {sortedSteps.map((s, idx) => (
-            <div key={s.id} onClick={() => { setSelectedStepId(s.id); viewer.jumpToStep(s) }} style={{ border: selectedStepId === s.id ? '2px solid var(--color-brand-600)' : '1px solid var(--color-border)', borderRadius: 10, padding: 10, marginBottom: 10, cursor: 'pointer' }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <div style={{ fontWeight: 800 }}>{s.order}. {s.label}</div>
+          {sortedSteps.map((s, idx) => {
+            // While a step is open, the others fold to one line each so the
+            // open one isn't lost between them; their actions stay at hand.
+            const compact = editingStepId !== null && editingStepId !== s.id
+            return (
+            <div
+              key={s.id}
+              ref={editingStepId === s.id ? editingCardRef : undefined}
+              {...(editingStepId === s.id ? { role: 'group', 'aria-labelledby': `step-title-${s.id}`, tabIndex: -1 } : {})}
+              onClick={() => { setSelectedStepId(s.id); viewer.jumpToStep(s) }}
+              style={{
+                border: selectedStepId === s.id ? '2px solid var(--color-brand-600)' : '1px solid var(--color-border)',
+                borderRadius: compact ? 8 : 10,
+                padding: compact ? '4px 8px' : 10,
+                marginBottom: compact ? 6 : 10,
+                cursor: 'pointer',
+                scrollMarginTop: 8,
+                ...(compact ? { fontSize: 13 } : {}),
+              }}
+            >
+              <div style={{ display: 'flex', gap: compact ? 4 : 8, alignItems: 'center' }}>
+                <div id={`step-title-${s.id}`} style={{
+                  fontWeight: compact ? 600 : 800,
+                  ...(compact ? { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } : {}),
+                }} title={compact ? `${s.order}. ${s.label}` : undefined}>{s.order}. {s.label}</div>
                 <button style={{ marginLeft: 'auto' }} onClick={(e) => { e.stopPropagation(); moveStep(s.id, -1) }} disabled={tourWriteBusy || idx === 0}>↑</button>
                 <button onClick={(e) => { e.stopPropagation(); moveStep(s.id, 1) }} disabled={tourWriteBusy || idx === sortedSteps.length - 1}>↓</button>
                 <button onClick={(e) => { e.stopPropagation(); duplicateStep(s) }} disabled={tourWriteBusy}>{t('adminTour.duplicate')}</button>
@@ -1171,40 +1412,40 @@ export default function AdminTourEditor() {
                     Edit for the open step only invites a silent re-init that
                     discards in-progress changes. */}
                 {editingStepId !== s.id && (
-                  <button onClick={(e) => { e.stopPropagation(); startEdit(s) }} disabled={!slide || savingStepId !== null}>{t('adminTour.edit')}</button>
+                  <button data-step-edit={s.id} onClick={(e) => { e.stopPropagation(); startEdit(s) }} disabled={!slide || savingStepId !== null}>{t('adminTour.edit')}</button>
                 )}
                 <button onClick={(e) => { e.stopPropagation(); delStep(s.id) }} disabled={tourWriteBusy || savingStepId === s.id}>{t('adminTour.delete')}</button>
               </div>
 
-              {editingStepId === s.id && editState ? (
-                <TourStepEditForm
-                  editState={editState}
-                  setEditState={setEditState}
-                  hasNext={nextStepAfter(s.id) !== null}
-                  addingPin={viewer.addingPin}
-                  setAddingPin={viewer.setAddingPin}
-                  pendingPinShape={pendingPinShape}
-                  setPendingPinShape={setPendingPinShape}
-                  addingShape={viewer.addingShape}
-                  setAddingShape={viewer.setAddingShape}
-                  cancelDraft={viewer.cancelDraft}
-                  onApplyCurrentView={applyCurrentViewToEdit}
-                  onCopyPinToNext={(pin) => { void copyAnnotationToNextStep({ pin }) }}
-                  onCopyShapeToNext={(shape) => { void copyAnnotationToNextStep({ shape }) }}
-                  saving={savingStepId === s.id}
-                  conflict={stepConflict !== null && stepConflict.id === s.id}
-                  onReloadConflict={reloadConflictedStep}
-                  onOverwriteConflict={() => overwriteConflictedStep(s.id)}
-                  fovEstimated={!!slide && !slidePixelSize(slide)}
-                  onSave={() => saveEdit(s.id)}
-                  onCancel={() => {
-                    // Warn before discarding unsaved changes (stepDirty compares
-                    // against the snapshot taken at startEdit so brand-new
-                    // pins / shapes / text edits don't get tossed silently).
-                    if (!confirmDiscardStepIfDirty()) return
-                    resetEditorState()
-                  }}
-                />
+              {compact ? null : editingStepId === s.id && editState ? (
+                <ColorDraftContext.Provider value={reportColorDraft}>
+                  <TourStepEditForm
+                    editState={editState}
+                    setEditState={setEditState}
+                    hasNext={nextStepAfter(s.id) !== null}
+                    addingPin={viewer.addingPin}
+                    setAddingPin={viewer.setAddingPin}
+                    pendingPinShape={pendingPinShape}
+                    setPendingPinShape={setPendingPinShape}
+                    addingShape={viewer.addingShape}
+                    setAddingShape={viewer.setAddingShape}
+                    cancelDraft={viewer.cancelDraft}
+                    selectedKeys={selectedAnnotationKeys}
+                    setSelectedKeys={setSelectedAnnotationKeys}
+                    openKey={openAnnotationKey}
+                    setOpenKey={setOpenAnnotationKey}
+                    onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
+                    drawIntoGroup={drawIntoGroupId}
+                    onHoverKey={setHoverAnnotationKey}
+                    revealNonce={annotationReveal}
+                    setDrawIntoGroup={setDrawIntoGroupId}
+                    pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
+                    lengthEstimated={!!slide && !slidePixelSize(slide)}
+                    onApplyCurrentView={applyCurrentViewToEdit}
+                    labelInputRef={stepLabelInputRef}
+                    fovEstimated={!!slide && !slidePixelSize(slide)}
+                  />
+                </ColorDraftContext.Provider>
               ) : (
                 <>
                   <div style={{ fontSize: 12, opacity: 0.8, marginTop: 6 }}>
@@ -1220,8 +1461,29 @@ export default function AdminTourEditor() {
                 </>
               )}
             </div>
-          ))}
+            )
+          })}
         </div>
+
+        {editingStep && editState && (
+          <TourEditSaveBar
+            stepName={`${editingStep.order}. ${editState.label.trim() || editingStep.label || t('adminTour.untitledItem')}`}
+            dirty={stepDirty}
+            saving={savingStepId === editingStep.id}
+            conflict={stepConflict !== null && stepConflict.id === editingStep.id}
+            onJump={() => editingCardRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })}
+            onSave={saveOpenStep}
+            onCancel={() => {
+              // Warn before discarding unsaved changes (stepDirty compares
+              // against the snapshot taken at startEdit so brand-new
+              // pins / shapes / text edits don't get tossed silently).
+              if (!confirmDiscardStepIfDirty()) return
+              resetEditorState()
+            }}
+            onReloadConflict={reloadConflictedStep}
+            onOverwriteConflict={() => { focusStepLabelIfBlank(); overwriteConflictedStep(editingStep.id) }}
+          />
+        )}
 
         <div style={{ borderTop: '1px solid var(--color-border)', padding: 10, fontSize: 12, opacity: 0.75 }}>
           {t('adminTour.sanitizedFooter')}

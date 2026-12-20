@@ -2,7 +2,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_FREEHAND_POINTS,
+  applyShapeLabelTransforms,
+  applyShapeLabelTransformsAll,
   capFreehandPoints,
+  createShapeOverlay,
   findOverCapShape,
   freehandStroke,
   normalizeShape,
@@ -98,5 +101,175 @@ describe('resolveShapeColor', () => {
 
   it.each(['#abcde', '#aabbccd'])('falls back to the palette for the invalid %s', (c) => {
     expect(resolveShapeColor(c)).toBe(PIN_COLORS.red)
+  })
+})
+
+describe('line and bracket shapes', () => {
+  const bracket = {
+    id: 'b', kind: 'bracket' as const, x: 0, y: 0, w: 40, h: 400, stroke_color: 'red',
+    // Smoothing and fill are freehand settings; a bracket ignores them.
+    fill_enabled: true, smoothing: true,
+    points: [{ x: 40, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 400 }, { x: 40, y: 400 }],
+  }
+
+  it('keeps their points and has no group by default', () => {
+    const sh = normalizeShape(bracket)
+    expect(sh.kind).toBe('bracket')
+    expect(sh.points).toEqual(bracket.points)
+    expect(sh.group_id).toBe('')
+    expect(normalizeShape({ ...bracket, group_id: 'g1' }).group_id).toBe('g1')
+  })
+
+  it('drops points from the box kinds, and reads an unknown kind as a rectangle', () => {
+    expect(normalizeShape({ ...bracket, kind: 'rect' }).points).toEqual([])
+    expect(normalizeShape({ ...bracket, kind: 'hexagon' as never }).kind).toBe('rect')
+  })
+
+  it('draws straight, unfilled segments through every point', () => {
+    const { root } = createShapeOverlay(normalizeShape(bracket), null)
+    const path = root.querySelector('path')!
+    expect(path.getAttribute('d')).toBe('M 40 0 L 0 0 L 0 400 L 40 400')
+    expect(path.getAttribute('fill')).toBe('none')
+    const line = createShapeOverlay(normalizeShape({ ...bracket, kind: 'line', points: bracket.points.slice(1, 3) }), null)
+    expect(line.root.querySelector('path')!.getAttribute('d')).toBe('M 0 0 L 0 400')
+  })
+
+  it('give their points as shares of the box, for the label to follow; other kinds give none', () => {
+    expect(createShapeOverlay(normalizeShape(bracket), '#1').outline).toEqual([
+      { x: 1, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 },
+    ])
+    const stroke = { ...bracket, kind: 'freehand' as const }
+    expect(createShapeOverlay(normalizeShape(stroke), '#1').outline).toBeNull()
+  })
+
+  it('place a straight up-and-down or side-to-side line in the middle of its flat box', () => {
+    const upright = { ...bracket, kind: 'line' as const, x: 10, y: 0, w: 0, h: 100, points: [{ x: 10, y: 0 }, { x: 10, y: 100 }] }
+    expect(createShapeOverlay(normalizeShape(upright), '#1').outline).toEqual([{ x: 0.5, y: 0 }, { x: 0.5, y: 1 }])
+    const flat = { ...bracket, kind: 'line' as const, x: 0, y: 20, w: 100, h: 0, points: [{ x: 0, y: 20 }, { x: 100, y: 20 }] }
+    expect(createShapeOverlay(normalizeShape(flat), '#1').outline).toEqual([{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }])
+  })
+})
+
+describe('freehand strokes', () => {
+  const stroke = (smoothing: boolean) => createShapeOverlay(normalizeShape({
+    id: 'f', kind: 'freehand', x: 0, y: -40, w: 120, h: 80, stroke_color: 'red', smoothing, points: wiggle(100),
+  }), null).root.querySelector('path')!.getAttribute('d')!
+
+  it('are drawn through their points as sampled when smoothing is off, and as a curve when on', () => {
+    expect(stroke(false)).toMatch(/^M [^C]* L /)
+    expect(stroke(false)).not.toContain('C')
+    expect(stroke(true)).toContain(' C ')
+  })
+})
+
+describe('shape badge placement', () => {
+  // jsdom lays nothing out: give the overlay and its label their sizes.
+  function sized(w: number, h: number, labelWidth: number, label_position: 'above' | 'below') {
+    const overlay = createShapeOverlay(normalizeShape({ id: 's', x: 0, y: 0, w: 10, h: 10, label: 'Invasion', label_position }), '#1')
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: w })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: h })
+    Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: labelWidth })
+    applyShapeLabelTransforms(overlay, 0)
+    return overlay.badgeEl!.style.left
+  }
+
+  it('sits at the shape\'s top-left corner', () => {
+    expect(sized(200, 100, 60, 'above')).toBe('-104px')
+  })
+
+  it('stays clear of a label wider than the shape above it', () => {
+    expect(sized(20, 300, 80, 'above')).toBe('-44px')
+    // A label below is out of its way.
+    expect(sized(20, 300, 80, 'below')).toBe('-14px')
+  })
+
+  // A "/" line across a 100×100 box, on a view turned 45°: level on screen.
+  function turned(kind: 'line' | 'rect') {
+    const overlay = createShapeOverlay(normalizeShape({
+      id: 's', kind, x: 0, y: 0, w: 100, h: 100, label: 'Invasion', label_position: 'above',
+      points: kind === 'line' ? [{ x: 0, y: 100 }, { x: 100, y: 0 }] : [],
+    }), '#1')
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: 100 })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: 100 })
+    Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: 40 })
+    applyShapeLabelTransforms(overlay, 45)
+    const { left, top } = overlay.badgeEl!.style
+    return { badge: [left, top], label: [overlay.labelEl!.style.left, overlay.labelEl!.style.top] }
+  }
+
+  it('keeps a turned line\'s label and badge at the line, not its turned box', () => {
+    // The line runs from -70.71 to 70.71 px across the screen, at the centre's height.
+    expect(turned('line')).toEqual({ badge: ['-74.71px', '-4px'], label: ['0px', '-4px'] })
+    // A rectangle fills its box: it goes by the turned box, as before.
+    expect(turned('rect')).toEqual({ badge: ['-74.71px', '-74.71px'], label: ['0px', '-74.71px'] })
+  })
+
+  // The same, with a wide label in the middle of the shape.
+  function centred(kind: 'line' | 'rect') {
+    const overlay = createShapeOverlay(normalizeShape({
+      id: 's', kind, x: 0, y: 0, w: 100, h: 100, label: 'Invasion front', label_position: 'center',
+      points: kind === 'line' ? [{ x: 0, y: 100 }, { x: 100, y: 0 }] : [],
+    }), '#1')
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: 100 })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: 100 })
+    Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: 200 })
+    Object.defineProperty(overlay.labelEl!, 'offsetHeight', { value: 16 })
+    applyShapeLabelTransforms(overlay, 45)
+    return [overlay.badgeEl!.style.left, overlay.badgeEl!.style.top]
+  }
+
+  it('keeps the badge off a label across a thin shape', () => {
+    // Level on screen, the line's middle label reaches the badge's line: the
+    // badge goes left of it.
+    expect(centred('line')).toEqual(['-104px', '-4px'])
+    // Inside a tall shape the label is well below the badge.
+    expect(centred('rect')).toEqual(['-74.71px', '-74.71px'])
+  })
+
+  it('places many at once as it places each', () => {
+    const make = (kind: 'line' | 'rect', label_position: 'above' | 'center') => {
+      const overlay = createShapeOverlay(normalizeShape({
+        id: 's', kind, x: 0, y: 0, w: 100, h: 100, label: 'Invasion', label_position,
+        points: kind === 'line' ? [{ x: 0, y: 100 }, { x: 100, y: 0 }] : [],
+      }), '#1')
+      Object.defineProperty(overlay.root, 'offsetWidth', { value: 100 })
+      Object.defineProperty(overlay.root, 'offsetHeight', { value: 100, configurable: true })
+      Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: 120 })
+      Object.defineProperty(overlay.labelEl!, 'offsetHeight', { value: 16 })
+      return overlay
+    }
+    const kinds = [['line', 'above'], ['rect', 'center'], ['line', 'center'], ['rect', 'above']] as const
+    const one = kinds.map(([k, p]) => make(k, p))
+    one.forEach((o) => applyShapeLabelTransforms(o, 30))
+    const all = kinds.map(([k, p]) => make(k, p))
+    // Every size is read before any position is written (one layout, not one each).
+    let wroteBeforeRead = false
+    for (const o of all) {
+      Object.defineProperty(o.root, 'offsetHeight', {
+        get: () => {
+          if (all.some((x) => x.badgeEl!.style.left !== '')) wroteBeforeRead = true
+          return 100
+        },
+      })
+    }
+    applyShapeLabelTransformsAll(all, 30)
+    expect(wroteBeforeRead).toBe(false)
+    const placed = (o: typeof one[number]) => [o.labelRotator!.style.transform, o.labelEl!.style.cssText, o.badgeEl!.style.cssText]
+    expect(all.map(placed)).toEqual(one.map(placed))
+  })
+
+  it('places a line whose box is too small for its points by the box', () => {
+    // Not something the editor stores, but nothing must come out as NaN.
+    const overlay = createShapeOverlay(normalizeShape({
+      id: 's', kind: 'line', x: 0, y: 0, w: 5e-324, h: 100, label: 'Invasion',
+      points: [{ x: 0, y: 0 }, { x: 50, y: 100 }],
+    }), '#1')
+    expect(overlay.outline).toBeNull()
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: 10 })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: 100 })
+    applyShapeLabelTransforms(overlay, 30)
+    for (const v of [overlay.labelEl!.style.left, overlay.labelEl!.style.top, overlay.badgeEl!.style.left, overlay.badgeEl!.style.top]) {
+      expect(v).toMatch(/^-?\d+(\.\d+)?px$/)
+    }
   })
 })

@@ -35,6 +35,13 @@ describe('resolveStepSave: what a finished save does to the step editor', () => 
     expect(r.message.key).toBe('adminTour.stepUpdatedEditsKept')
   })
 
+  it('keeps the editor open when a box holds a colour code typed and not yet applied', () => {
+    // The state is what was sent; the code typed since is not in it yet.
+    const r = resolveStepSave(7, sent, { stepId: 7, state: sent, unapplied: true }, saved(3))
+    expect(r).toMatchObject({ close: false, baseline: sent, revision: 3, conflict: null })
+    expect(r.message.key).toBe('adminTour.stepUpdatedEditsKept')
+  })
+
   it('keeps the editor open, saved, when the reload after the save failed', () => {
     const r = resolveStepSave(7, sent, { stepId: 7, state: sent }, saved(3, 'offline'))
     expect(r).toMatchObject({ close: false, baseline: sent, revision: 3, conflict: null })
@@ -86,8 +93,8 @@ describe('mergeStep: folding a server copy of one step into the list', () => {
     // Two "copy to next step" appends: the second response (revision 2)
     // arrived first; the first's (revision 1) must not undo it.
     const afterSecond = mergeStep([step(2, 0)], { ...step(2, 2), pins: [
-      { id: 'a', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0 },
-      { id: 'b', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0 },
+      { id: 'a', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0, group_id: '' },
+      { id: 'b', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0, group_id: '' },
     ] })
     const afterFirst = mergeStep(afterSecond, step(2, 1))
     expect(afterFirst).toBe(afterSecond)

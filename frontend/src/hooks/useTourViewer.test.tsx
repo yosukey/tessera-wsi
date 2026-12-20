@@ -8,7 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // lands on image pixel (x, y)).
 type FakeViewer = {
   element: HTMLDivElement
-  fire: (name: string, ev: Record<string, unknown>) => void
+  fire: (name: string, ev: Record<string, unknown>) => Record<string, unknown>
+  // Every overlay ever added, in the order added.
+  overlays: HTMLElement[]
+  // The overlays on screen now, bottom of the stack first (OSD stacks them
+  // by the order of their wrappers in its container).
+  shown: () => HTMLElement[]
   viewport: { setRotation: ReturnType<typeof vi.fn>; fitBounds: ReturnType<typeof vi.fn> }
 }
 const osd = vi.hoisted(() => ({ viewers: [] as FakeViewer[] }))
@@ -27,10 +32,24 @@ vi.mock('openseadragon', () => {
       addOnceHandler: add,
       removeHandler: () => {},
       destroy: () => {},
-      addOverlay: () => {},
-      removeOverlay: () => {},
+      overlays: [] as HTMLElement[],
+      container: document.createElement('div'),
+      // As OSD does: each overlay in a wrapper, appended to its container.
+      addOverlay(o: { element: HTMLElement }) {
+        v.overlays.push(o.element)
+        const wrap = document.createElement('div')
+        wrap.className = 'openseadragon-overlay-wrapper'
+        wrap.appendChild(o.element)
+        v.container.appendChild(wrap)
+      },
+      removeOverlay(el: HTMLElement) { if (el.parentElement?.parentElement === v.container) el.parentElement.remove() },
+      shown: () => [...v.container.children].map((w) => w.firstElementChild as HTMLElement),
+      // One event for every handler, as OSD raises it; returned so a test
+      // can read what the handlers did to it.
       fire: (name: string, ev: Record<string, unknown>) => {
-        for (const fn of handlers[name] || []) fn({ preventDefaultAction: false, ...ev })
+        const e = { preventDefaultAction: false, ...ev }
+        for (const fn of handlers[name] || []) fn(e)
+        return e
       },
       viewport: {
         getRotation: () => 0,
@@ -41,11 +60,12 @@ vi.mock('openseadragon', () => {
         viewportToImageCoordinates: (p: Point) => new Point(p.x, p.y),
         imageToViewportCoordinates: (p: Point) => p,
         imageToViewportRectangle: (r: Rect) => r,
+        pixelFromPoint: (p: Point) => p,
       },
     }
     osd.viewers.push(v)
     return v
-  }, { Point, Rect })
+  }, { Point, Rect, Placement: { BOTTOM: 'BOTTOM', CENTER: 'CENTER', TOP: 'TOP', LEFT: 'LEFT', RIGHT: 'RIGHT' } })
   return { default: OpenSeadragon }
 })
 const noFlip = vi.hoisted(() => ({ attached: [] as unknown[], detached: [] as unknown[] }))
@@ -218,7 +238,102 @@ describe('useTourViewer shape drawing', () => {
     expect(latest.addingShape).toBeNull()
   })
 
-  it.each(['rect', 'circle', 'freehand'] as const)('draws no %s from a pinch', async (kind) => {
+  it('commits a dragged line as its two ends', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 10, y: 20 } })
+      v.fire('canvas-drag', { position: { x: 40, y: 60 } })
+      v.fire('canvas-drag-end', { position: { x: 70, y: 20 } })
+    })
+    expect(onAddShape).toHaveBeenCalledTimes(1)
+    expect(onAddShape.mock.calls[0][0]).toMatchObject({
+      kind: 'line', group_id: '', points: [{ x: 10, y: 20 }, { x: 70, y: 20 }],
+      // A level line still has a box OSD can place.
+      x: 10, y: 20, w: 60, h: 1,
+    })
+  })
+
+  it('snaps a line to 45° while Shift is held', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag-end', { position: { x: 30, y: 40 }, shift: true })
+    })
+    const [, end] = onAddShape.mock.calls[0][0].points
+    expect(end.x).toBeCloseTo(50 / Math.SQRT2)
+    expect(end.y).toBeCloseTo(50 / Math.SQRT2)
+  })
+
+  it('snaps a line to 45° on screen when the viewer is turned', async () => {
+    const { v } = await mount(baseArgs())
+    ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag-end', { position: { x: 100, y: 0 }, shift: true })
+    })
+    // Level on the slide is 30° on screen: snapped to 45° there, 15° here.
+    const [, end] = onAddShape.mock.calls[0][0].points
+    expect(end.x).toBeCloseTo(100 * Math.cos(Math.PI / 12))
+    expect(end.y).toBeCloseTo(100 * Math.sin(Math.PI / 12))
+  })
+
+  it('shows the line snapped the same way while it is dragged on a turned viewer', async () => {
+    const { v } = await mount(baseArgs())
+    ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 100, y: 0 }, shift: true })
+    })
+    await waitFor(() => expect(latest.draftShape?.kind).toBe('line'))
+    const end = latest.draftShape!.points[1]
+    expect(end.x).toBeCloseTo(100 * Math.cos(Math.PI / 12))
+    expect(end.y).toBeCloseTo(100 * Math.sin(Math.PI / 12))
+  })
+
+  it('keeps the snap of a drag that held Shift until just before the release', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 30, y: 40 }, shift: true })
+      v.fire('canvas-drag-end', { position: { x: 30, y: 40 } })
+    })
+    const [, end] = onAddShape.mock.calls[0][0].points
+    expect(end.x).toBeCloseTo(50 / Math.SQRT2)
+    expect(end.y).toBeCloseTo(50 / Math.SQRT2)
+  })
+
+  it('draws a bracket with its arms left of the drag: top to bottom is "["', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('bracket'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 100, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 100, y: 200 } })
+    })
+    // The draft shows the bracket while dragging.
+    await waitFor(() => expect(latest.draftShape?.kind).toBe('bracket'))
+    act(() => v.fire('canvas-drag-end', { position: { x: 100, y: 400 } }))
+    expect(onAddShape.mock.calls[0][0]).toMatchObject({
+      kind: 'bracket',
+      points: [{ x: 140, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 400 }, { x: 140, y: 400 }],
+    })
+  })
+
+  it.each(['line', 'bracket'] as const)('draws no %s from a tap', async (kind) => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape(kind))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 10, y: 10 } })
+      v.fire('canvas-drag-end', { position: { x: 10, y: 11 } })
+    })
+    expect(onAddShape).not.toHaveBeenCalled()
+  })
+
+  it.each(['rect', 'circle', 'freehand', 'line', 'bracket'] as const)('draws no %s from a pinch', async (kind) => {
     const { v } = await mount(baseArgs())
     act(() => latest.setAddingShape(kind))
     act(() => {
@@ -244,6 +359,310 @@ describe('useTourViewer shape drawing', () => {
     })
     expect(onAddShape).toHaveBeenCalledTimes(1)
     expect(onAddShape.mock.calls[0][0]).toMatchObject({ kind })
+  })
+})
+
+describe('useTourViewer groups on the canvas', () => {
+  const groupedStep = () => ({
+    ...stepObj(1),
+    pins: [{ id: 'p1', x: 50, y: 60, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000, group_id: 'g1' }],
+    shapes_l0: [{
+      id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+      points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+    }],
+  }) as unknown as Step
+
+  function editing(openGroupId: string | null) {
+    const st = groupedStep()
+    return baseArgs({
+      selectedStep: st, editingStep: st, openGroupId,
+      editState: editStateFor({ pins: st.pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+  }
+  const badges = (v: FakeViewer) => v.overlays.flatMap((el) => (el.textContent || '').match(/#\d+(?:-\d+)?/g) ?? [])
+
+  it('gives a closed group one badge and no box', async () => {
+    const { v } = await mount(editing(null))
+    expect(badges(v)).toEqual(['#1'])
+    expect(v.overlays.some((el) => el.dataset.groupBox)).toBe(false)
+  })
+
+  it('opens and closes a group without drawing the rest of the step again', async () => {
+    // Five loose pins above a group of a labelled pin and a rectangle.
+    const st = {
+      ...stepObj(1),
+      pins: [
+        ...[0, 1, 2, 3, 4].map((i) => ({ id: `q${i}`, x: 100 + 40 * i, y: 300, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_001 + i, group_id: '' })),
+        { id: 'p1', x: 50, y: 60, shape: 'pin', color: 'blue', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: 'g1' },
+      ],
+      shapes_l0: [{
+        id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+        points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+      }],
+    } as unknown as Step
+    const args = (openGroupId: string | null, hl: string[] = []) => baseArgs({
+      selectedStep: st, editingStep: st, openGroupId, highlightKeys: hl, hoverKeys: hl,
+      editState: editStateFor({ pins: st.pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+    const { v, rerender } = await mount(args(null, ['pin:p1']))
+    const shownBadges = () => v.shown().map((el) => (el.textContent || '').match(/#\d+(?:-\d+)?/)?.[0] ?? '-')
+    // Bottom first: the rectangle (no badge while closed), the pin with the group's number, then #5 … #1.
+    expect(shownBadges()).toEqual(['-', '#6', '#5', '#4', '#3', '#2', '#1'])
+    const before = v.shown()
+    const added = v.overlays.length
+    ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+
+    rerender(args('g1', ['pin:p1']))
+    // Two members get their own numbers, in their places in the stack; the box goes on top.
+    expect(v.overlays.length - added).toBe(3)
+    expect(shownBadges()).toEqual(['#6-2', '#6-1', '#5', '#4', '#3', '#2', '#1', '-'])
+    const now = v.shown()
+    expect(now[now.length - 1].dataset.groupBox).toBe('g1')
+    expect(now.slice(2, 7)).toEqual(before.slice(2, 7))
+    // The pin drawn again is still outlined and glowing, its label turned with the view.
+    expect(now[1]).not.toBe(before[1])
+    expect(now[1].style.outline).not.toBe('')
+    expect(now[1].style.filter).not.toBe('')
+    expect(now[1].innerHTML).toContain('rotate(-30deg)')
+
+    rerender(args(null, ['pin:p1']))
+    expect(shownBadges()).toEqual(['-', '#6', '#5', '#4', '#3', '#2', '#1'])
+    expect(v.shown().some((el) => el.dataset.groupBox)).toBe(false)
+    expect(v.overlays.length - added).toBe(5)
+  })
+
+  it('draws the whole step on a new viewer when a group opens before it has drawn', async () => {
+    // Three loose pins and a group of two.
+    const st = {
+      ...stepObj(1),
+      pins: [
+        ...[0, 1, 2].map((i) => ({ id: `q${i}`, x: 100 + 40 * i, y: 300, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_001 + i, group_id: '' })),
+        { id: 'p1', x: 50, y: 60, shape: 'pin', color: 'blue', rotation_deg: 0, label: '', z: 1_000_000, group_id: 'g1' },
+      ],
+      shapes_l0: [{
+        id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+        points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+      }],
+    } as unknown as Step
+    const args = (openGroupId: string | null, debugMode = false) => baseArgs({
+      selectedStep: st, editingStep: st, openGroupId, debugMode,
+      editState: editStateFor({ pins: st.pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+    const { rerender } = await mount(args(null))
+    // The viewer is built again (debug mode toggled); the new one has not
+    // opened yet when the group is opened.
+    rerender(args(null, true))
+    await waitFor(() => expect(osd.viewers).toHaveLength(2))
+    const b = osd.viewers[1]
+    rerender(args('g1', true))
+    // All five annotations and the box, not the members alone.
+    expect(b.shown()).toHaveLength(6)
+    expect(b.shown()[5].dataset.groupBox).toBe('g1')
+  })
+
+  it('draws the step afresh when its annotations change with the group', async () => {
+    const st = groupedStep()
+    const args = (openGroupId: string | null, pins = st.pins) => baseArgs({
+      selectedStep: st, editingStep: st, openGroupId,
+      editState: editStateFor({ pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+    const { v, rerender } = await mount(args(null))
+    const added = v.overlays.length
+    rerender(args('g1', st.pins.map((p) => ({ ...p, label: 'Moved' }))))
+    // Both annotations and the box drawn again.
+    expect(v.overlays.length - added).toBe(3)
+    expect(v.shown()).toHaveLength(3)
+    expect(badges({ ...v, overlays: v.shown() }).sort()).toEqual(['#1-1', '#1-2'])
+  })
+
+  it('boxes an open group around its members and numbers each', async () => {
+    const { v } = await mount(editing('g1'))
+    expect(badges(v).sort()).toEqual(['#1-1', '#1-2'])
+    const box = v.overlays.filter((el) => el.dataset.groupBox === 'g1')
+    expect(box).toHaveLength(1)
+    // The box is drawn last, over its members, and lets clicks through.
+    expect(v.overlays[v.overlays.length - 1]).toBe(box[0])
+    expect(box[0].style.pointerEvents).toBe('none')
+  })
+})
+
+describe('useTourViewer canvas and list linkage', () => {
+  // A pin standing at (100, 100): its head is around (100, 80) on screen.
+  const pinned = () => ({
+    ...stepObj(1),
+    pins: [{ id: 'p1', x: 100, y: 100, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000, group_id: '' }],
+    shapes_l0: [],
+  }) as unknown as Step
+  const onPickAnnotation = vi.fn()
+  function editing(over: Partial<HookArgs> = {}) {
+    const st = pinned()
+    return baseArgs({
+      selectedStep: st, editingStep: st, onPickAnnotation,
+      editState: editStateFor({ pins: st.pins }),
+      ...over,
+    })
+  }
+  const click = (v: FakeViewer, x: number, y: number, extra: Record<string, unknown> = {}) => {
+    v.fire('canvas-press', { position: { x, y } })
+    return v.fire('canvas-click', { position: { x, y }, quick: true, ...extra })
+  }
+
+  it('picks the annotation clicked on the edited step', async () => {
+    const { v } = await mount(editing())
+    act(() => click(v, 100, 82))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', false)
+    act(() => click(v, 100, 82, { shift: true }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 100, 82, { originalEvent: { metaKey: true } }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 400, 400))
+    expect(onPickAnnotation).toHaveBeenCalledTimes(3)
+  })
+
+  it('adds to the selection on a Ctrl or Shift click read off the browser event', async () => {
+    const { v } = await mount(editing())
+    act(() => click(v, 100, 82, { originalEvent: { ctrlKey: true } }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 100, 82, { originalEvent: { shiftKey: true } }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 100, 82, { originalEvent: {} }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', false)
+  })
+
+  it('keeps a click that picks from also acting on the slide, and leaves other clicks alone', async () => {
+    const { v } = await mount(editing())
+    let picked: Record<string, unknown> = {}
+    let missed: Record<string, unknown> = {}
+    act(() => { picked = click(v, 100, 82) })
+    act(() => { missed = click(v, 400, 400) })
+    expect(picked.preventDefaultAction).toBe(true)
+    expect(missed.preventDefaultAction).toBe(false)
+  })
+
+  it('picks nothing after a pan, while drawing, or on a step only peeked at', async () => {
+    const { v, rerender } = await mount(editing())
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 100, y: 82 } })
+      v.fire('canvas-click', { position: { x: 100, y: 82 }, quick: false })
+    })
+    act(() => latest.setAddingShape('rect'))
+    act(() => click(v, 100, 82))
+    act(() => latest.setAddingShape(null))
+    rerender(editing({ selectedStep: stepObj(2) }))
+    act(() => click(v, 100, 82))
+    expect(onPickAnnotation).not.toHaveBeenCalled()
+  })
+
+  it('picks where the annotations are drawn while the view is still moving', async () => {
+    const { v } = await mount(editing())
+    // Mid-animation the target viewport is elsewhere; overlays are drawn at
+    // the current one.
+    ;(v.viewport as unknown as { pixelFromPoint: (p: { x: number; y: number }, current?: boolean) => unknown }).pixelFromPoint =
+      (p, current) => (current ? p : { x: p.x + 1000, y: p.y })
+    act(() => click(v, 100, 82))
+    expect(onPickAnnotation).toHaveBeenCalledWith('pin:p1', false)
+  })
+
+  it('does not pick under a short drawing drag, which OSD ends before its click', async () => {
+    const { v } = await mount(editing())
+    act(() => latest.setAddingShape('rect'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 92, y: 74 } })
+      v.fire('canvas-drag', { position: { x: 96, y: 78 } })
+      v.fire('canvas-drag-end', { position: { x: 96, y: 78 } })
+      v.fire('canvas-click', { position: { x: 96, y: 78 }, quick: true })
+    })
+    expect(latest.addingShape).toBeNull()
+    expect(onPickAnnotation).not.toHaveBeenCalled()
+    // Out of the drawing mode, the same click picks.
+    act(() => click(v, 96, 78))
+    expect(onPickAnnotation).toHaveBeenCalledWith('pin:p1', false)
+  })
+
+  it('makes a hovered row\'s annotation glow, and only while hovered', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    // The latest drawing of the pin (overlays are redrawn on edits).
+    const marker = () => [...v.overlays].reverse().find((el) => (el.textContent || '').includes('#1'))!
+    const drawn = v.overlays.length
+    expect(marker().style.filter).toBe('')
+    rerender({ ...args, hoverKeys: ['pin:p1'] })
+    expect(marker().style.filter).toContain('drop-shadow')
+    // Hovering does not redraw the step.
+    expect(v.overlays).toHaveLength(drawn)
+    rerender({ ...args, hoverKeys: [] })
+    expect(marker().style.filter).toBe('')
+    // A redraw (an edit of the annotations) keeps the glow on the hovered row.
+    rerender({ ...args, hoverKeys: ['pin:p1'], editState: { ...args.editState!, pins: [...args.editState!.pins] } })
+    expect(v.overlays.length).toBeGreaterThan(drawn)
+    expect(marker().style.filter).toContain('drop-shadow')
+  })
+
+  it('outlines the selected rows\' annotations without redrawing the step', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    const marker = () => [...v.overlays].reverse().find((el) => (el.textContent || '').includes('#1'))!
+    const drawn = v.overlays.length
+    expect(marker().style.outline).toBe('')
+    rerender({ ...args, highlightKeys: ['pin:p1'] })
+    expect(marker().style.outline).toContain('solid')
+    expect(v.overlays).toHaveLength(drawn)
+    rerender({ ...args, highlightKeys: [] })
+    expect(marker().style.outline).toBe('')
+    expect(marker().style.borderRadius).toBe('')
+    // A redraw keeps the outline on the selected row.
+    rerender({ ...args, highlightKeys: ['pin:p1'], editState: { ...args.editState!, pins: [...args.editState!.pins] } })
+    expect(v.overlays.length).toBeGreaterThan(drawn)
+    expect(marker().style.outline).toContain('solid')
+  })
+
+  it('places labels and badges again once a web font has loaded', async () => {
+    const fonts = new EventTarget()
+    Object.defineProperty(document, 'fonts', { value: fonts, configurable: true })
+    try {
+      const { v } = await mount(editing())
+      const marker = () => [...v.overlays].reverse().find((el) => (el.textContent || '').includes('#1'))!
+      const turned = () => [...marker().querySelectorAll<HTMLElement>('*')].some((el) => el.style.transform === 'rotate(-30deg)')
+      // The view turned without an update-viewport of its own: only the font
+      // event brings the badge round.
+      ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+      expect(turned()).toBe(false)
+      act(() => { fonts.dispatchEvent(new Event('loadingdone')) })
+      await waitFor(() => expect(turned()).toBe(true))
+    } finally {
+      delete (document as unknown as { fonts?: unknown }).fonts
+    }
+  })
+
+  it('stops listening for web fonts once the viewer is gone', async () => {
+    const fonts = new EventTarget()
+    Object.defineProperty(document, 'fonts', { value: fonts, configurable: true })
+    const raf = vi.spyOn(window, 'requestAnimationFrame')
+    try {
+      await mount(editing())
+      cleanup()
+      raf.mockClear()
+      fonts.dispatchEvent(new Event('loadingdone'))
+      expect(raf).not.toHaveBeenCalled()
+    } finally {
+      raf.mockRestore()
+      delete (document as unknown as { fonts?: unknown }).fonts
+    }
+  })
+
+  it('redraws the step for its annotations, not for the rest of the edit', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    const drawn = v.overlays.length
+    // The step's label, description or view typed: nothing on the canvas changes.
+    rerender({ ...args, editState: { ...args.editState!, label: 'Renamed', description_md: 'More', fov_um_w: '60' } })
+    expect(v.overlays).toHaveLength(drawn)
+    // A pin moved: drawn again, where it now is.
+    const pins = args.editState!.pins.map((p) => ({ ...p, label: 'Moved' }))
+    rerender({ ...args, editState: { ...args.editState!, label: 'Renamed', pins } })
+    expect(v.overlays.length).toBeGreaterThan(drawn)
+    expect(v.overlays[v.overlays.length - 1].textContent).toContain('Moved')
   })
 })
 
