@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router'
 import SafeMarkdown from '../components/SafeMarkdown'
 import ImageAdjustControls from '../components/ImageAdjustControls'
@@ -893,6 +894,14 @@ export default function AdminTourEditor() {
       // The metadata dialog sits over the step; its changes are its own. A
       // held key saves once.
       if (metadataOpen || e.repeat) return
+      // A field that applies its value as focus leaves it (a colour typed as
+      // a code) has not yet when the keys are pressed in it: let it, then
+      // save what it applied. Focus goes back where it was.
+      const focused = document.activeElement
+      if (focused instanceof HTMLElement && focused !== document.body) {
+        flushSync(() => focused.blur())
+        focused.focus({ preventScroll: true })
+      }
       saveOpenStepRef.current()
     }
     window.addEventListener('keydown', onKey)

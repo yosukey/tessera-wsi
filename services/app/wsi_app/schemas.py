@@ -653,8 +653,9 @@ class AdminMeUpdateIn(BaseModel):
 
 class AnnotationBatchIn(BaseModel):
     """Body of ``admin_append_step_annotations``: pins and shapes appended to
-    a step in one write (all or none). Each item's id, and each group id,
-    is re-minted where the step already uses it."""
+    a step in one write (all or none). Each item's id is re-minted where the
+    step already uses it; each group gets a new id, and a group with only
+    one member in the batch is appended ungrouped."""
     pins: List[PinItem] = Field(default_factory=list, max_length=_MAX_STEP_PINS)
     shapes: List[Shape] = Field(default_factory=list, max_length=_MAX_STEP_SHAPES)
 

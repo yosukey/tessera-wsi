@@ -897,7 +897,7 @@ function ShapeDetails({ t, shape, update, pixelSize, lengthEstimated }: {
 
 // Preset swatches, a native picker and a hex text field for one annotation
 // color (a pin's, or a shape's stroke). A preset is stored by name, a custom
-// color as "#rrggbb"; the text field commits only a valid hex, on blur.
+// color as "#rrggbb"; the text field commits only a valid hex, on Enter or blur.
 // `names` is the i18n key prefix of the preset names (`${names}.${preset}`).
 export function ColorControls({
   t,
@@ -919,6 +919,14 @@ export function ColorControls({
     : color || ''
   const [hexDraft, setHexDraft] = React.useState<string>('')
   React.useEffect(() => { setHexDraft(shownHex) }, [shownHex])
+  // Only a colour that differs from the one shown: passing through the box,
+  // or typing and then undoing, must not turn a named colour into its hex.
+  // (A group in mixed colours shows none, so any colour typed there is
+  // applied.)
+  const applyHexDraft = () => {
+    const next = hexDraft.trim()
+    if (isHexColor(next) && next.toLowerCase() !== shownHex.toLowerCase()) onChange(next)
+  }
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -965,14 +973,8 @@ export function ColorControls({
         placeholder="#rrggbb"
         aria-label={pickerLabel}
         onChange={(e) => setHexDraft(e.target.value)}
-        onBlur={() => {
-          // Only a colour that differs from the one shown: passing through the
-          // box, or typing and then undoing, must not turn a named colour into
-          // its hex. (A group in mixed colours shows none, so any colour
-          // typed there is applied.)
-          const next = hexDraft.trim()
-          if (isHexColor(next) && next.toLowerCase() !== shownHex.toLowerCase()) onChange(next)
-        }}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) applyHexDraft() }}
+        onBlur={applyHexDraft}
         style={{ width: 96, fontSize: 12, fontFamily: 'monospace' }}
       />
     </div>

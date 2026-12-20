@@ -302,6 +302,21 @@ describe('TourAnnotationList groups', () => {
     expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')
   })
 
+  it('applies a colour code on Enter', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0] as HTMLInputElement
+    fireEvent.change(box, { target: { value: '#12345' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+    fireEvent.change(box, { target: { value: '#123456' } })
+    fireEvent.keyDown(box, { key: 'a' })
+    // Enter that only confirms an input method's text applies nothing yet.
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')
+  })
+
   it('arms "draw into this group" and shows it until done', () => {
     render(<Harness initial={grouped} initialOpen="group:g1" />)
     const drawInto = screen.getByRole('button', { name: /Draw into this group/ })

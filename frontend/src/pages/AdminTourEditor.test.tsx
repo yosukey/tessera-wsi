@@ -259,6 +259,19 @@ describe('AdminTourEditor save bar', () => {
     expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'Edit' })[1])
   })
 
+  it('leaves focus where it is when the step closes from elsewhere', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
+    // Focus has already moved on, out of the open step, when it closes.
+    const other = screen.getByRole('button', { name: 'Edit' })
+    other.focus()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(saveBar()).toBeNull()
+    expect(document.activeElement).toBe(other)
+  })
+
   it('leaves focus where it is when the step opens from elsewhere', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
     mount()
@@ -321,6 +334,25 @@ describe('AdminTourEditor save bar', () => {
     expect(fireEvent.keyDown(window, { key: 's', metaKey: true, repeat: true })).toBe(false)
     expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(true)
     expect(api.adminUpdateStep).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves a colour still being typed as a code when Ctrl+S is pressed in its box', async () => {
+    const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
+    api.adminUpdateStep.mockRejectedValue(new Error('offline'))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Tumour'))!)
+    // The box applies its colour as focus leaves it, which a shortcut does not do.
+    const box = screen.getByRole('textbox', { name: 'Pick a custom color' })
+    box.focus()
+    fireEvent.change(box, { target: { value: '#00ff00' } })
+    expect(fireEvent.keyDown(box, { key: 's', ctrlKey: true })).toBe(false)
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    expect(api.adminUpdateStep.mock.calls[0][2].pins[0].color).toBe('#00ff00')
+    // Failed and still open: the user is still in the box.
+    expect(document.activeElement).toBe(box)
   })
 
   it('brings a blank label into view when Save is pressed', async () => {

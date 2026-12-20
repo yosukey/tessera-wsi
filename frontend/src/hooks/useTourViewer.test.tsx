@@ -496,6 +496,22 @@ describe('useTourViewer canvas and list linkage', () => {
     }
   })
 
+  it('stops listening for web fonts once the viewer is gone', async () => {
+    const fonts = new EventTarget()
+    Object.defineProperty(document, 'fonts', { value: fonts, configurable: true })
+    const raf = vi.spyOn(window, 'requestAnimationFrame')
+    try {
+      await mount(editing())
+      cleanup()
+      raf.mockClear()
+      fonts.dispatchEvent(new Event('loadingdone'))
+      expect(raf).not.toHaveBeenCalled()
+    } finally {
+      raf.mockRestore()
+      delete (document as unknown as { fonts?: unknown }).fonts
+    }
+  })
+
   it('redraws the step for its annotations, not for the rest of the edit', async () => {
     const args = editing()
     const { v, rerender } = await mount(args)
