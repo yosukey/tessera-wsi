@@ -25,6 +25,8 @@ import {
 import { makeShapeId, stepPins, type EditState, type Step } from '../lib/tourEditHelpers'
 import { orderAnnotations, nextShapeZ } from '../lib/tourLayers'
 import { annotationKey, annotationNumbers } from '../lib/tourAnnotationList'
+import { groupBounds } from '../lib/tourGroups'
+import { bracketPoints, snapTo45 } from '../lib/tourBracket'
 import { captureStepFrame, fovFromPhysical, stepMpp, stepViewportBounds } from '../lib/tourStepView'
 
 type TourLike = { slide_id: number } | null
@@ -42,6 +44,28 @@ interface Args {
   // Annotations picked in the editor's list (annotationKey form), outlined on
   // the canvas while their step is being edited.
   highlightKeys?: readonly string[]
+  // The group open in the editor's list: boxed on the canvas, its members
+  // numbered one by one ("2-1", "2-2", …) instead of the group's one badge.
+  openGroupId?: string | null
+}
+
+// The box drawn around the open group's members.
+const GROUP_OUTLINE = '2px dashed #059669'
+
+// A line's two ends, or a bracket's four corners, for a drag from `start` to
+// `cur`; Shift (`snap`) holds the drag to 45° steps.
+function straightPoints(kind: 'line' | 'bracket', start: ShapePoint, cur: ShapePoint, snap: boolean): ShapePoint[] {
+  const end = snap ? snapTo45(start, cur) : { x: cur.x, y: cur.y }
+  return kind === 'line' ? [{ x: start.x, y: start.y }, end] : bracketPoints(start, end)
+}
+
+function isStraightKind(kind: ShapeKind): kind is 'line' | 'bracket' {
+  return kind === 'line' || kind === 'bracket'
+}
+
+// Whether Shift was held for an OSD pointer event.
+function shiftHeld(ev: any): boolean {
+  return !!(ev?.shift || ev?.originalEvent?.shiftKey)
 }
 
 // Outline of an annotation picked in the editor's list. An outline (not a
@@ -81,6 +105,7 @@ export function useTourViewer({
   onAddPin,
   onAddShape,
   highlightKeys = [],
+  openGroupId = null,
 }: Args) {
   const viewerDivRef = useRef<HTMLDivElement | null>(null)
   const scaleBarDivRef = useRef<HTMLDivElement | null>(null)
@@ -101,6 +126,8 @@ export function useTourViewer({
   // Latest pointer position of a rect/circle drag, read by the per-frame
   // draft render.
   const dragCurRef = useRef<{ x: number; y: number } | null>(null)
+  // Whether Shift is held in that drag (a line / bracket snaps to 45°).
+  const dragSnapRef = useRef(false)
   const freehandRef = useRef<FreehandStroke | null>(null)
   // Pending requestAnimationFrame for the draft overlay. Pointer events can
   // arrive several times per frame; collecting points stays per event, but
@@ -239,6 +266,10 @@ export function useTourViewer({
       }
       const cur = dragCurRef.current
       if (!cur) return
+      if (isStraightKind(kind)) {
+        setDraftShape(buildDraftFromPoints(straightPoints(kind, start, cur, dragSnapRef.current), kind))
+        return
+      }
       const box = boxFromDrag(kind, start, cur)
       if (box.w <= 0 || box.h <= 0) return
       setDraftShape(buildDraftFromBox(kind, box.x, box.y, box.w, box.h))
@@ -282,7 +313,12 @@ export function useTourViewer({
     }
   }
 
-  function renderStepAnnotations(step: Step | null, localEdit?: EditState | null, highlighted: ReadonlySet<string> = new Set()) {
+  function renderStepAnnotations(
+    step: Step | null,
+    localEdit?: EditState | null,
+    highlighted: ReadonlySet<string> = new Set(),
+    openGroup: string | null = null,
+  ) {
     const viewer = osdRef.current
     if (!viewer) return
     // Clear first, unconditionally: when the selected step becomes null (e.g.
@@ -298,7 +334,7 @@ export function useTourViewer({
     const showIndex = !!localEdit
     const pins = localEdit ? localEdit.pins : stepPins(step)
     const shapes = localEdit ? localEdit.shapes_l0 : (step.shapes_l0 || []).map(normalizeShape)
-    const numbers = showIndex ? annotationNumbers(pins, shapes) : null
+    const numbers = showIndex ? annotationNumbers(pins, shapes, openGroup) : null
     // Add bottom → top in the shared z order. OSD stacks overlays by DOM
     // insertion order (each overlay is wrapped in an absolutely-positioned
     // .openseadragon-overlay-wrapper with no z-index), so adding in z order IS
@@ -336,6 +372,25 @@ export function useTourViewer({
         if (overlay.labelRotator) shapeOverlaysRef.current.push(overlay)
       }
     })
+
+    // The open group's box, around all its members, above them.
+    if (showIndex && openGroup) {
+      const members = orderAnnotations(pins, shapes).filter((e) => e.item.group_id === openGroup)
+      const box = groupBounds(members)
+      if (box) {
+        const el = document.createElement('div')
+        el.style.outline = GROUP_OUTLINE
+        el.style.outlineOffset = '10px'
+        el.style.borderRadius = '6px'
+        el.style.pointerEvents = 'none'
+        el.dataset.groupBox = openGroup
+        viewer.addOverlay({
+          element: el,
+          location: viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(box.x, box.y, box.w, box.h)),
+        })
+        overlayElsRef.current.push(el)
+      }
+    }
 
     applyAllLabelCounterRotations()
   }
@@ -376,16 +431,17 @@ export function useTourViewer({
       label: '',
       label_position: 'above',
       z: 0,
+      group_id: '',
     }
   }
 
   // `points` must be a fresh array (FreehandStroke.points() returns one): it
   // becomes the draft state as-is.
-  function buildDraftFromPoints(points: ShapePoint[]): Shape {
+  function buildDraftFromPoints(points: ShapePoint[], kind: ShapeKind = 'freehand'): Shape {
     const bb = freehandBounds(points)
     return {
       id: 'draft',
-      kind: 'freehand',
+      kind,
       x: bb.x, y: bb.y, w: bb.w, h: bb.h,
       stroke_color: SHAPE_DEFAULTS.stroke_color,
       fill_enabled: SHAPE_DEFAULTS.fill_enabled,
@@ -395,6 +451,7 @@ export function useTourViewer({
       label: '',
       label_position: 'above',
       z: 0,
+      group_id: '',
     }
   }
 
@@ -533,6 +590,7 @@ export function useTourViewer({
         const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
         dragStartRef.current = { x: imgPoint.x, y: imgPoint.y }
         dragCurRef.current = null
+        dragSnapRef.current = shiftHeld(ev)
         freehandRef.current = kind === 'freehand'
           ? freehandStroke({ x: imgPoint.x, y: imgPoint.y }, FREEHAND_MIN_SPACING_PX)
           : null
@@ -551,6 +609,7 @@ export function useTourViewer({
           if (freehandRef.current?.add({ x: imgPoint.x, y: imgPoint.y })) scheduleDraftRender()
         } else {
           dragCurRef.current = { x: imgPoint.x, y: imgPoint.y }
+          dragSnapRef.current = shiftHeld(ev)
           scheduleDraftRender()
         }
         ev.preventDefaultAction = true
@@ -605,6 +664,26 @@ export function useTourViewer({
             label: '',
             label_position: 'above',
             z: shapeZ,
+            group_id: '',
+          })
+        } else if (isStraightKind(kind)) {
+          const viewportPoint = v.viewport.pointFromPixel(ev.position)
+          const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
+          const pts = straightPoints(kind, start, imgPoint, shiftHeld(ev) || dragSnapRef.current)
+          // A tap, or a drag too short to see, is a cancel (as for a box).
+          const spine = kind === 'line' ? [pts[0], pts[1]] : [pts[1], pts[2]]
+          if (Math.hypot(spine[1].x - spine[0].x, spine[1].y - spine[0].y) <= 1) return
+          const bb = freehandBounds(pts)
+          onAddShapeRef.current({
+            id: makeShapeId(),
+            kind,
+            x: bb.x, y: bb.y, w: bb.w, h: bb.h,
+            ...baseStyle,
+            points: pts,
+            label: '',
+            label_position: 'above',
+            z: shapeZ,
+            group_id: '',
           })
         } else {
           const viewportPoint = v.viewport.pointFromPixel(ev.position)
@@ -620,6 +699,7 @@ export function useTourViewer({
             label: '',
             label_position: 'above',
             z: shapeZ,
+            group_id: '',
           })
         }
         ev.preventDefaultAction = true
@@ -713,9 +793,10 @@ export function useTourViewer({
       selectedStep,
       selectedStep?.id === editingStep?.id ? editState : null,
       new Set(highlightKeys),
+      selectedStep?.id === editingStep?.id ? openGroupId : null,
     )
     // Keyed on the joined keys: callers pass a fresh array every render.
-  }, [selectedStep, editState, editingStep, osdGen, highlightKeys.join('|')])
+  }, [selectedStep, editState, editingStep, osdGen, highlightKeys.join('|'), openGroupId])
 
   // Manage the single draft overlay independently of the committed render
   // path. Runs on every draftShape mutation (at most once per animation

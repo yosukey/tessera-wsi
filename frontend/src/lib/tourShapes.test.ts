@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_FREEHAND_POINTS,
   capFreehandPoints,
+  createShapeOverlay,
   findOverCapShape,
   freehandStroke,
   normalizeShape,
@@ -98,5 +99,36 @@ describe('resolveShapeColor', () => {
 
   it.each(['#abcde', '#aabbccd'])('falls back to the palette for the invalid %s', (c) => {
     expect(resolveShapeColor(c)).toBe(PIN_COLORS.red)
+  })
+})
+
+describe('line and bracket shapes', () => {
+  const bracket = {
+    id: 'b', kind: 'bracket' as const, x: 0, y: 0, w: 40, h: 400, stroke_color: 'red',
+    // Smoothing and fill are freehand settings; a bracket ignores them.
+    fill_enabled: true, smoothing: true,
+    points: [{ x: 40, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 400 }, { x: 40, y: 400 }],
+  }
+
+  it('keeps their points and has no group by default', () => {
+    const sh = normalizeShape(bracket)
+    expect(sh.kind).toBe('bracket')
+    expect(sh.points).toEqual(bracket.points)
+    expect(sh.group_id).toBe('')
+    expect(normalizeShape({ ...bracket, group_id: 'g1' }).group_id).toBe('g1')
+  })
+
+  it('drops points from the box kinds, and reads an unknown kind as a rectangle', () => {
+    expect(normalizeShape({ ...bracket, kind: 'rect' }).points).toEqual([])
+    expect(normalizeShape({ ...bracket, kind: 'hexagon' as never }).kind).toBe('rect')
+  })
+
+  it('draws straight, unfilled segments through every point', () => {
+    const { root } = createShapeOverlay(normalizeShape(bracket), null)
+    const path = root.querySelector('path')!
+    expect(path.getAttribute('d')).toBe('M 40 0 L 0 0 L 0 400 L 40 400')
+    expect(path.getAttribute('fill')).toBe('none')
+    const line = createShapeOverlay(normalizeShape({ ...bracket, kind: 'line', points: bracket.points.slice(1, 3) }), null)
+    expect(line.root.querySelector('path')!.getAttribute('d')).toBe('M 0 0 L 0 400')
   })
 })

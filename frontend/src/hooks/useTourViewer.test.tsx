@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 type FakeViewer = {
   element: HTMLDivElement
   fire: (name: string, ev: Record<string, unknown>) => void
+  overlays: HTMLElement[]
   viewport: { setRotation: ReturnType<typeof vi.fn>; fitBounds: ReturnType<typeof vi.fn> }
 }
 const osd = vi.hoisted(() => ({ viewers: [] as FakeViewer[] }))
@@ -27,7 +28,8 @@ vi.mock('openseadragon', () => {
       addOnceHandler: add,
       removeHandler: () => {},
       destroy: () => {},
-      addOverlay: () => {},
+      overlays: [] as HTMLElement[],
+      addOverlay(o: { element: HTMLElement }) { v.overlays.push(o.element) },
       removeOverlay: () => {},
       fire: (name: string, ev: Record<string, unknown>) => {
         for (const fn of handlers[name] || []) fn({ preventDefaultAction: false, ...ev })
@@ -45,7 +47,7 @@ vi.mock('openseadragon', () => {
     }
     osd.viewers.push(v)
     return v
-  }, { Point, Rect })
+  }, { Point, Rect, Placement: { BOTTOM: 'BOTTOM', CENTER: 'CENTER', TOP: 'TOP', LEFT: 'LEFT', RIGHT: 'RIGHT' } })
   return { default: OpenSeadragon }
 })
 const noFlip = vi.hoisted(() => ({ attached: [] as unknown[], detached: [] as unknown[] }))
@@ -218,7 +220,61 @@ describe('useTourViewer shape drawing', () => {
     expect(latest.addingShape).toBeNull()
   })
 
-  it.each(['rect', 'circle', 'freehand'] as const)('draws no %s from a pinch', async (kind) => {
+  it('commits a dragged line as its two ends', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 10, y: 20 } })
+      v.fire('canvas-drag', { position: { x: 40, y: 60 } })
+      v.fire('canvas-drag-end', { position: { x: 70, y: 20 } })
+    })
+    expect(onAddShape).toHaveBeenCalledTimes(1)
+    expect(onAddShape.mock.calls[0][0]).toMatchObject({
+      kind: 'line', group_id: '', points: [{ x: 10, y: 20 }, { x: 70, y: 20 }],
+      // A level line still has a box OSD can place.
+      x: 10, y: 20, w: 60, h: 1,
+    })
+  })
+
+  it('snaps a line to 45° while Shift is held', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag-end', { position: { x: 30, y: 40 }, shift: true })
+    })
+    const [, end] = onAddShape.mock.calls[0][0].points
+    expect(end.x).toBeCloseTo(50 / Math.SQRT2)
+    expect(end.y).toBeCloseTo(50 / Math.SQRT2)
+  })
+
+  it('draws a bracket with its arms left of the drag: top to bottom is "["', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('bracket'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 100, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 100, y: 200 } })
+    })
+    // The draft shows the bracket while dragging.
+    await waitFor(() => expect(latest.draftShape?.kind).toBe('bracket'))
+    act(() => v.fire('canvas-drag-end', { position: { x: 100, y: 400 } }))
+    expect(onAddShape.mock.calls[0][0]).toMatchObject({
+      kind: 'bracket',
+      points: [{ x: 140, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 400 }, { x: 140, y: 400 }],
+    })
+  })
+
+  it.each(['line', 'bracket'] as const)('draws no %s from a tap', async (kind) => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape(kind))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 10, y: 10 } })
+      v.fire('canvas-drag-end', { position: { x: 10, y: 11 } })
+    })
+    expect(onAddShape).not.toHaveBeenCalled()
+  })
+
+  it.each(['rect', 'circle', 'freehand', 'line', 'bracket'] as const)('draws no %s from a pinch', async (kind) => {
     const { v } = await mount(baseArgs())
     act(() => latest.setAddingShape(kind))
     act(() => {
@@ -244,6 +300,42 @@ describe('useTourViewer shape drawing', () => {
     })
     expect(onAddShape).toHaveBeenCalledTimes(1)
     expect(onAddShape.mock.calls[0][0]).toMatchObject({ kind })
+  })
+})
+
+describe('useTourViewer groups on the canvas', () => {
+  const groupedStep = () => ({
+    ...stepObj(1),
+    pins: [{ id: 'p1', x: 50, y: 60, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000, group_id: 'g1' }],
+    shapes_l0: [{
+      id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+      points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+    }],
+  }) as unknown as Step
+
+  function editing(openGroupId: string | null) {
+    const st = groupedStep()
+    return baseArgs({
+      selectedStep: st, editingStep: st, openGroupId,
+      editState: editStateFor({ pins: st.pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+  }
+  const badges = (v: FakeViewer) => v.overlays.flatMap((el) => (el.textContent || '').match(/#\d+(?:-\d+)?/g) ?? [])
+
+  it('gives a closed group one badge and no box', async () => {
+    const { v } = await mount(editing(null))
+    expect(badges(v)).toEqual(['#1'])
+    expect(v.overlays.some((el) => el.dataset.groupBox)).toBe(false)
+  })
+
+  it('boxes an open group around its members and numbers each', async () => {
+    const { v } = await mount(editing('g1'))
+    expect(badges(v).sort()).toEqual(['#1-1', '#1-2'])
+    const box = v.overlays.filter((el) => el.dataset.groupBox === 'g1')
+    expect(box).toHaveLength(1)
+    // The box is drawn last, over its members, and lets clicks through.
+    expect(v.overlays[v.overlays.length - 1]).toBe(box[0])
+    expect(box[0].style.pointerEvents).toBe('none')
   })
 })
 

@@ -86,8 +86,8 @@ describe('mergeStep: folding a server copy of one step into the list', () => {
     // Two "copy to next step" appends: the second response (revision 2)
     // arrived first; the first's (revision 1) must not undo it.
     const afterSecond = mergeStep([step(2, 0)], { ...step(2, 2), pins: [
-      { id: 'a', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0 },
-      { id: 'b', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0 },
+      { id: 'a', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0, group_id: '' },
+      { id: 'b', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0, group_id: '' },
     ] })
     const afterFirst = mergeStep(afterSecond, step(2, 1))
     expect(afterFirst).toBe(afterSecond)

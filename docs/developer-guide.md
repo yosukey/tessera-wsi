@@ -327,8 +327,9 @@ to an active staff `User`; `GET` / `PATCH /api/admin/me`, `POST /api/admin/me/si
   - `PATCH /api/admin/tours/{tour_id}/steps/{step_id}` (staff)
   - `PATCH /api/admin/tours/{tour_id}/steps/reorder` (staff)
   - `DELETE /api/admin/tours/{tour_id}/steps/{step_id}` (staff; 404 when the step belongs to another tour)
-  - `POST /api/admin/tours/{tour_id}/steps/{step_id}/pins`, `POST /api/admin/tours/{tour_id}/steps/{step_id}/shapes` (staff) — append one pin / shape atomically ("Copy to next step")
-  - Every tour / step mutation above except tour create, tour duplicate, tour delete (single and bulk) and the pin / shape appends takes an optional `expected_revision`; see [Tour editing concurrency](#tour-editing-concurrency).
+  - `POST /api/admin/tours/{tour_id}/steps/{step_id}/pins`, `POST /api/admin/tours/{tour_id}/steps/{step_id}/shapes` (staff) — append one pin / shape atomically
+  - `POST /api/admin/tours/{tour_id}/steps/{step_id}/annotations` (staff) — append pins and shapes in one write, all or none ("Copy to next step")
+  - Every tour / step mutation above except tour create, tour duplicate, tour delete (single and bulk) and the annotation appends takes an optional `expected_revision`; see [Tour editing concurrency](#tour-editing-concurrency).
   - `GET /api/admin/tours/{tour_id}/assets` (staff) — `{items, max_bytes}`; `max_bytes` is `TOUR_ASSET_MAX_BYTES`, which the tour editor checks and names before uploading
   - `POST /api/admin/tours/{tour_id}/assets/upload` (staff) — bounded per file by
     `TOUR_ASSET_MAX_BYTES` and per tour by `TOUR_ASSET_MAX_FILES` /
@@ -1592,13 +1593,15 @@ tours the action didn't cover — on slides filtered out — stay selected.
 ### API
 - `POST /api/admin/tours/{tour_id}/steps`
   - Creates a new step. Accepts `multipart/form-data` (see `admin_add_step` in `routers/admin_tours.py`).
-  - Required: `order`, `center_x`, `center_y`, `fov_um_w`, `fov_um_h`. Optional: `label`, `rotation_deg`, `description_md`, `transition_mode` (`none` / `smooth` / `smooth_zoom`), `pins` (JSON-encoded array), `shapes_l0` (JSON-encoded array of `rect` / `circle` / `freehand` annotations), `expected_revision` (the tour's).
+  - Required: `order`, `center_x`, `center_y`, `fov_um_w`, `fov_um_h`. Optional: `label`, `rotation_deg`, `description_md`, `transition_mode` (`none` / `smooth` / `smooth_zoom`), `pins` (JSON-encoded array), `shapes_l0` (JSON-encoded array of `rect` / `circle` / `freehand` / `line` / `bracket` annotations), `expected_revision` (the tour's).
   - `shapes_l0` is accepted and persisted as `StepShape` rows here, exactly as on the update endpoint (same `_SHAPE_LIST_ADAPTER` validation, duplicate-id rejection and point budget).
-  - The form is parsed with its own limits (`_StepFormRoute`): up to 4 MiB per field, so a step at its point budget fits (the editor's Duplicate posts a saved step's shapes back through this endpoint; Starlette's default 1 MiB per field refuses one past ~20,000 full-precision vertices), at most 16 fields and no file part — anything else answers 400. nginx gives the bare step paths (`POST …/steps`, `PATCH …/steps/{step_id}`) their own `client_max_body_size 4m` location for the same reason: a step at its budgets saves as up to ~3.5 MiB, past the server-level 2m (`infra/tests/test_upload_body_limits_nginx.sh`).
+  - The form is parsed with its own limits (`_StepFormRoute`): up to 4 MiB per field, so a step at its point budget fits (the editor's Duplicate posts a saved step's shapes back through this endpoint; Starlette's default 1 MiB per field refuses one past ~20,000 full-precision vertices), at most 16 fields and no file part — anything else answers 400. nginx gives the bare step paths (`POST …/steps`, `PATCH …/steps/{step_id}`) and the batch append (`POST …/steps/{step_id}/annotations`) their own `client_max_body_size 4m` location for the same reason: a step at its budgets saves as up to ~3.5 MiB, past the server-level 2m (`infra/tests/test_upload_body_limits_nginx.sh`).
   - A tour holds at most 100 steps (`schemas._MAX_TOUR_STEPS`); adding one more answers 409 `adminTour.apiErr.stepLimit`.
 - `PATCH /api/admin/tours/{tour_id}/steps/{step_id}`
   - Accepts a JSON body matching `StepUpdateIn` (`services/app/wsi_app/schemas.py`).
-  - Editable fields: `label`, `description_md`, `rotation_deg`, `fov_um_w`, `fov_um_h`, `center_x` (optional), `center_y` (optional), `transition_mode` (`none` / `smooth` / `smooth_zoom`), `pins` (array of `PinItem`), `shapes_l0` (array of `Shape`; `kind` ∈ `rect` / `circle` / `freehand`).
+  - Editable fields: `label`, `description_md`, `rotation_deg`, `fov_um_w`, `fov_um_h`, `center_x` (optional), `center_y` (optional), `transition_mode` (`none` / `smooth` / `smooth_zoom`), `pins` (array of `PinItem`), `shapes_l0` (array of `Shape`; `kind` ∈ `rect` / `circle` / `freehand` / `line` / `bracket`).
+  - `freehand`, `line` and `bracket` are drawn through their `points` (`schemas.POINT_SHAPE_KINDS`); a `line` has exactly 2 (its ends) and a `bracket` exactly 4 (arm end, spine start, spine end, arm end), anything else answers 422. Their vertices count toward the point budgets below. `x / y / w / h` is their bounding box, as for freehand. Viewers draw both as straight segments.
+  - Every pin and shape carries a `group_id` (`""` = none, at most 64 characters). Pins and shapes of one step that share one are a group to the editor: moved, copied, recoloured and deleted together, drawn as they are by the viewers. The editor keeps groups flat, of two or more members, and their members adjacent in `z`; the server stores what it is sent.
   - A `label` that is sent must not be blank (empty or whitespace only answers 422): the step editor requires one. Create, duplicate and backup restore still accept an empty label, and a PATCH that omits `label` leaves such a step as it is.
   - On each update the server replaces the step's pin and shape rows in full — clients send the complete intended set, not a diff. That is only safe because of the revision check below: send `expected_revision`.
   - Returns `{ok, revision, step}` — the step's new revision and the step as saved.
@@ -1613,6 +1616,12 @@ tours the action didn't cover — on slides filtered out — stay selected.
   - Reads serialise the stored rows without re-running these validators. `GET /api/tours/{public_id}` and `GET /api/admin/tours/{tour_id}` render their body with `_serializers.tour_json`, which splices freehand vertices stored in the writers' own form (`json.dumps` of validated floats) into the response as text instead of decoding them into objects and encoding them again; for what the writers store the bytes are exactly what a `JSONResponse` of `step_to_out` produced (`tests/test_tour_read_cost.py`). A row in any other form (differently spaced, hand-edited, a BLOB) takes the `step_to_out` path, which skips a vertex that decodes to a non-finite number; a hand-edited row that only looks like writer output (`0.00001` for `1e-05`) is spliced as it is — the same numbers, and never one that parses as Infinity.
   - An empty or already-used `id` is replaced by a freshly minted one. No `expected_revision`: appends commute, so racing copies all land. The step's revision is still bumped.
   - Returns `{ok, id, revision, step}`: the id used, the step's new revision, the updated step.
+  - One item is no group: the appended pin / shape is stored with `group_id` `""`.
+- `POST /api/admin/tours/{tour_id}/steps/{step_id}/annotations` (body: `{pins: [PinItem], shapes: [Shape]}`)
+  - The editor's **Copy to next step** for a selection or a group: every item lands, or none does. The caps and point budgets above apply to the batch as a whole (409 `adminTour.apiErr.annotationLimit` / `pointBudget` / `tourPointBudget`), an empty batch answers 422.
+  - Item ids are kept unless the step already uses them (then re-minted, as in the one-item append). Every group in the batch becomes a new group of the step (`grp-<12 hex>`), so copying a group twice gives two groups; a group with one member in the batch is appended ungrouped.
+  - Returns `{ok, pins, shapes, revision, step}`: the ids used, in the order sent.
+- **Outdated editors.** An editor tab left open across an upgrade would rewrite what it doesn't know as it saves (drop group ids, draw a line as a rectangle). Create, PATCH (when it carries `pins` or `shapes_l0`) and every append therefore check the `X-Tour-Editor-Format` header the editor sends (`admin_tours.TOUR_EDITOR_FORMAT`, mirrored by `TOUR_EDITOR_FORMAT` in `frontend/src/lib/api/tours.ts`; bump both when the editor would otherwise lose a new field). A lower value answers 409 `adminTour.apiErr.editorOutdated` and the editor asks for a reload. A request without the header (an editor from before it, a script) is refused only once the tour holds a grouped annotation, a line or a bracket.
 
 ### Tour metadata
 
@@ -1676,7 +1685,7 @@ and the export bundle omits them):
 
 | Counter | Covers | Bumped by |
 |---|---|---|
-| `Step.revision` | the step's own content: label, description, view, transition mode, pins, shapes | step PATCH, annotation append |
+| `Step.revision` | the step's own content: label, description, view, transition mode, pins, shapes | step PATCH, annotation appends |
 | `Tour.revision` | tour fields (title, description, published, unlisted, its own metadata) and step structure | tour PATCH, publish, unlisted, step add / delete / reorder, a slide unpublish that cascades the tour to draft, and a metadata value rename / delete or category delete that rewrites the tour's metadata |
 
 Admin responses carry both (`revision` on every `StepOut` and admin `TourOut`;
@@ -1706,7 +1715,7 @@ visibility toggles adopt the server's copy and ask for a retry.
 
 ### Verification steps
 1. Open `/admin/tours/:tourId` and click **Edit** on any step.
-2. Update `label`, `description_md`, `rotation_deg`, `fov_um_w/h`, `center_x/y`, add or remove entries in `pins`, and add a rectangle / circle / freehand annotation in `shapes_l0`.
+2. Update `label`, `description_md`, `rotation_deg`, `fov_um_w/h`, `center_x/y`, add or remove entries in `pins`, and add a rectangle / circle / freehand / line / bracket annotation in `shapes_l0`.
 3. Click **Save** and confirm the updated fields appear in the admin list immediately.
 4. Open `/slides/:public_id/tours/:tour_public_id` and verify the right panel reflects updated label/description.
 5. Confirm Markdown rendering supports (the full allow-list — and what it

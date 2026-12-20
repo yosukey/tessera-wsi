@@ -9,7 +9,17 @@ import {
 import type { PinColorName } from './tourPins'
 
 export const SHAPE_LABEL_POSITIONS: ShapeLabelPosition[] = ['above', 'below', 'center']
-export const SHAPE_KINDS: ShapeKind[] = ['rect', 'circle', 'freehand']
+export const SHAPE_KINDS: ShapeKind[] = ['rect', 'circle', 'freehand', 'line', 'bracket']
+
+// Kinds drawn through their `points`: a stroke, a line's two ends, a
+// bracket's four corners. rect / circle are their box alone. Mirrors
+// schemas.POINT_SHAPE_KINDS.
+export function isPointShapeKind(kind: ShapeKind): boolean {
+  return kind === 'freehand' || kind === 'line' || kind === 'bracket'
+}
+
+// Kinds whose geometry is exactly so many vertices (schemas.SHAPE_KIND_POINT_COUNTS).
+export const SHAPE_KIND_POINT_COUNTS: Partial<Record<ShapeKind, number>> = { line: 2, bracket: 4 }
 
 export type ShapeColorName = PinColorName
 export const SHAPE_COLORS: Record<ShapeColorName, string> = PIN_COLORS
@@ -22,7 +32,7 @@ export function normalizeShapeLabelPosition(raw: string | undefined | null): Sha
 }
 
 export function normalizeShapeKind(raw: string | undefined | null): ShapeKind {
-  return raw === 'circle' || raw === 'freehand' ? raw : 'rect'
+  return raw === 'circle' || raw === 'freehand' || raw === 'line' || raw === 'bracket' ? raw : 'rect'
 }
 
 // CSS hex color literal (#RGB / #RGBA / #RRGGBB / #RRGGBBAA). Stroke color
@@ -188,13 +198,15 @@ export function findOverCapShape(shapes: Shape[], max: number = MAX_FREEHAND_POI
 // haven't been through the editor yet) so the renderer always sees a
 // canonical Shape. Freehand points are capped at MAX_FREEHAND_POINTS (an
 // error-bounded decimation, not a truncation) so no shape that enters the
-// editor's state can be one the server will refuse to save.
+// editor's state can be one the server will refuse to save. A line or a
+// bracket keeps its vertices as they are: they are its exact geometry.
 export function normalizeShape(raw: Partial<Shape> & {
   id: string
   x: number; y: number; w: number; h: number
 }): Shape {
   const kind = normalizeShapeKind(raw.kind)
-  const points = Array.isArray(raw.points) ? capFreehandPoints(raw.points) : []
+  const rawPoints = Array.isArray(raw.points) ? raw.points : []
+  const points = kind === 'freehand' ? capFreehandPoints(rawPoints) : isPointShapeKind(kind) ? rawPoints : []
   return {
     id: raw.id,
     kind,
@@ -205,7 +217,7 @@ export function normalizeShape(raw: Partial<Shape> & {
     stroke_color: raw.stroke_color || 'red',
     fill_enabled: typeof raw.fill_enabled === 'boolean' ? raw.fill_enabled : false,
     fill_opacity: typeof raw.fill_opacity === 'number' ? raw.fill_opacity : DEFAULT_FILL_OPACITY,
-    points: kind === 'freehand' ? points : [],
+    points,
     // Freehand smoothing defaults on: a draft without the field is treated as
     // smoothed, matching the DB column default.
     smoothing: typeof raw.smoothing === 'boolean' ? raw.smoothing : true,
@@ -214,6 +226,7 @@ export function normalizeShape(raw: Partial<Shape> & {
     // Shapes default to the bottom of the z scale so pins (LAYER_PIN_BASE)
     // paint above them unless explicitly reordered. See lib/tourLayers.
     z: typeof raw.z === 'number' ? raw.z : 0,
+    group_id: typeof raw.group_id === 'string' ? raw.group_id : '',
   }
 }
 
@@ -316,10 +329,11 @@ export function createShapeOverlay(shape: Shape, index: number | string | null =
     root.style.background = fill
     root.style.pointerEvents = 'none'
     root.style.boxSizing = 'border-box'
-  } else if (kind === 'freehand') {
-    // The outer element occupies the freehand bounding box; the SVG inside
+  } else if (isPointShapeKind(kind)) {
+    // The outer element occupies the shape's bounding box; the SVG inside
     // uses the same bbox as its viewBox so points draw at their level-0
-    // positions and scale together with OSD's overlay sizing.
+    // positions and scale together with OSD's overlay sizing. Lines and
+    // brackets are straight segments: never smoothed, never filled.
     root = document.createElement('div')
     root.style.position = 'relative'
     root.style.pointerEvents = 'none'
@@ -336,14 +350,16 @@ export function createShapeOverlay(shape: Shape, index: number | string | null =
       svg.style.top = '0'
       svg.style.overflow = 'visible'
       const path = document.createElementNS(ns, 'path')
-      path.setAttribute('d', pointsToSvgPath(points, shape.fill_enabled, shape.smoothing))
+      const freehand = kind === 'freehand'
+      const filled = freehand && shape.fill_enabled
+      path.setAttribute('d', freehand ? pointsToSvgPath(points, filled, shape.smoothing) : straightPath(points, false))
       path.setAttribute('stroke', stroke)
       // Stroke width is in viewBox units, so divide by the (unknown) viewer
       // zoom indirectly via vector-effect: the line stays visually 2px wide
       // regardless of OSD's current zoom level.
       path.setAttribute('stroke-width', '2')
       path.setAttribute('vector-effect', 'non-scaling-stroke')
-      path.setAttribute('fill', shape.fill_enabled ? fill : 'none')
+      path.setAttribute('fill', filled ? fill : 'none')
       path.setAttribute('stroke-linecap', 'round')
       path.setAttribute('stroke-linejoin', 'round')
       svg.appendChild(path)

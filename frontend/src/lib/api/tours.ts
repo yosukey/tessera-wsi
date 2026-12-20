@@ -2,12 +2,13 @@ import { adminGet, adminSend, bearerHeaders, throwApi, FileTooLargeError, isApiC
 
 export type PinShape = 'pin' | 'circle' | 'arrow'
 export type ShapeLabelPosition = 'above' | 'below' | 'center'
-export type ShapeKind = 'rect' | 'circle' | 'freehand'
+export type ShapeKind = 'rect' | 'circle' | 'freehand' | 'line' | 'bracket'
 export type ShapePoint = { x: number; y: number }
 // Tour-step shape annotation in level-0 pixel coordinates. The same type
-// carries rectangles, circles, and freehand strokes — discriminated by
-// `kind`. For freehand, (x, y, w, h) hold the bounding box (recomputed on
-// save) and `points` holds the stroke vertices.
+// carries rectangles, circles, freehand strokes, straight lines and brackets
+// — discriminated by `kind`. For the kinds drawn through `points` (freehand,
+// line: its 2 ends, bracket: its 4 corners; see lib/tourShapes), (x, y, w, h)
+// hold the bounding box and `points` the vertices.
 export type Shape = {
   id: string
   kind: ShapeKind
@@ -29,6 +30,8 @@ export type Shape = {
   // 0 and pins to LAYER_PIN_BASE, so pins sit above shapes unless reordered.
   // See lib/tourLayers.
   z: number
+  // The editor's annotation group ("" = none); see lib/tourGroups.
+  group_id: string
 }
 
 export type PinItem = {
@@ -41,7 +44,19 @@ export type PinItem = {
   label: string
   // Stacking order shared with Shape.z; see lib/tourLayers.
   z: number
+  // The editor's annotation group ("" = none), shared with shapes of the
+  // step; see lib/tourGroups.
+  group_id: string
 }
+
+// The editor's annotation format, sent with every write that carries
+// annotations (X-Tour-Editor-Format). The server refuses an older editor's
+// write (409 adminTour.apiErr.editorOutdated) once it would lose something:
+// an editor that doesn't know groups or lines would save a line as a
+// rectangle. Mirrors services/.../routers/admin_tours.py:TOUR_EDITOR_FORMAT;
+// bump both together.
+export const TOUR_EDITOR_FORMAT = 2
+const EDITOR_FORMAT_HEADERS = { 'X-Tour-Editor-Format': String(TOUR_EDITOR_FORMAT) }
 
 export type TourSummary = {
   id: number
@@ -377,6 +392,7 @@ export async function adminAddStep(tourId: number, payload: Record<string, any>,
     `/api/admin/tours/${tourId}/steps`,
     form,
     'add step failed',
+    EDITOR_FORMAT_HEADERS,
   )
 }
 
@@ -403,6 +419,7 @@ export async function adminUpdateStep(
     `/api/admin/tours/${tourId}/steps/${stepId}`,
     withRevision(payload, expectedRevision),
     'update step failed',
+    EDITOR_FORMAT_HEADERS,
   )
 }
 
@@ -434,6 +451,23 @@ async function appendAnnotation(tourId: number, stepId: number, kind: 'pins' | '
     `/api/admin/tours/${tourId}/steps/${stepId}/${kind}`,
     item,
     'append annotation failed',
+    EDITOR_FORMAT_HEADERS,
+  )
+}
+
+// Append pins and shapes to a step in one write: all of them or none ("Copy
+// to next step" for a selection or a group). Ids the step already uses are
+// re-minted, and each group in the batch becomes a new group of the step.
+// The response lists the ids used, in the order sent.
+export type AppendAnnotationsResult = { ok: boolean; pins: string[]; shapes: string[]; revision: number; step: TourStep }
+
+export function adminAppendStepAnnotations(tourId: number, stepId: number, items: { pins: PinItem[]; shapes: Shape[] }) {
+  return adminSend<AppendAnnotationsResult>(
+    'POST',
+    `/api/admin/tours/${tourId}/steps/${stepId}/annotations`,
+    items,
+    'append annotations failed',
+    EDITOR_FORMAT_HEADERS,
   )
 }
 

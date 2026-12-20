@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   adminAddStep: vi.fn(),
   adminReorderSteps: vi.fn(),
   adminUpdateStep: vi.fn(),
+  adminAppendStepAnnotations: vi.fn(),
   adminUpdateTour: vi.fn(),
   adminDeleteStep: vi.fn(),
   adminDeleteTour: vi.fn(),
@@ -50,7 +51,7 @@ vi.mock('../hooks/useTourViewer', () => {
 vi.mock('../components/admin/TourAssetsPanel', () => ({ default: () => null }))
 
 import { I18nProvider } from '../lib/i18n'
-import { RateLimitError } from '../lib/api'
+import { ApiCodeError, RateLimitError } from '../lib/api'
 import type { Slide, TourDetail, TourStep } from '../lib/api'
 import AdminTourEditor from './AdminTourEditor'
 
@@ -163,7 +164,7 @@ describe('AdminTourEditor duplicate of a step at its point budget', () => {
     const shapes = Array.from({ length: 13 }, (_, i) => ({
       id: `s${i}`, kind: 'freehand' as const, x: 0, y: 0, w: 10, h: 10,
       stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2, smoothing: true,
-      label: '', label_position: 'above' as const, z: i,
+      label: '', label_position: 'above' as const, z: i, group_id: '',
       points: Array.from({ length: i < 12 ? 4000 : 2000 }, (_, j) => ({ x: j + 0.123456789, y: i + 0.987654321 })),
     }))
     const big = { ...step(2, 2), shapes_l0: shapes }
@@ -260,6 +261,58 @@ describe('AdminTourEditor save bar', () => {
     fireEvent.click(save)
     expect(document.activeElement).toBe(save)
     await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('AdminTourEditor copy to next step', () => {
+  // Step 1 holds a group of a pin and a rectangle.
+  const grouped = (): TourStep => ({
+    ...step(1, 1),
+    pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: 'g1' }],
+    shapes_l0: [{
+      id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 10, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+      points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+    }],
+  })
+
+  async function openGroup() {
+    api.adminGetTour.mockResolvedValue(detail(5, [grouped(), step(2, 2)]))
+    api.adminAppendStepAnnotations.mockResolvedValue({ ok: true, pins: ['a'], shapes: ['b'], revision: 2, step: { ...step(2, 2), revision: 2 } })
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    fireEvent.click(screen.getByRole('button', { name: /Tumour \(/ }))
+  }
+
+  it('sends a whole group in one write, as a group', async () => {
+    await openGroup()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Copy to next step' })[0])
+    expect(await screen.findByText('2 annotations copied to next step')).toBeTruthy()
+    expect(api.adminAppendStepAnnotations).toHaveBeenCalledTimes(1)
+    const [tourId, stepId, body] = api.adminAppendStepAnnotations.mock.calls[0]
+    expect([tourId, stepId]).toEqual([7, 2])
+    expect(body.pins).toEqual([expect.objectContaining({ id: '', label: 'Tumour', group_id: 'g1' })])
+    expect(body.shapes).toEqual([expect.objectContaining({ id: '', kind: 'rect', group_id: 'g1' })])
+  })
+
+  it('copies one member out of its group', async () => {
+    await openGroup()
+    fireEvent.click(screen.getByRole('button', { name: /Rectangle\s*\(unlabeled\)/ }))
+    const copies = screen.getAllByRole('button', { name: 'Copy to next step' })
+    fireEvent.click(copies[copies.length - 1])
+    expect(await screen.findByText('Shape copied to next step')).toBeTruthy()
+    const body = api.adminAppendStepAnnotations.mock.calls[0][2]
+    expect(body.pins).toEqual([])
+    expect(body.shapes).toEqual([expect.objectContaining({ id: '', group_id: '' })])
+  })
+
+  it('says why when the next step is full', async () => {
+    await openGroup()
+    api.adminAppendStepAnnotations.mockRejectedValue(
+      new ApiCodeError('adminTour.apiErr.annotationLimit', { max: 2 }),
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: 'Copy to next step' })[0])
+    expect(await screen.findByText('The next step already has the maximum of 2 items of this kind.')).toBeTruthy()
   })
 })
 

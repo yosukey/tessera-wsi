@@ -37,6 +37,10 @@ function renderForm(props: Partial<React.ComponentProps<typeof TourStepEditForm>
         onCopyToNext={() => {}}
         onApplyCurrentView={() => {}}
         fovEstimated={false}
+        drawIntoGroup={null}
+        setDrawIntoGroup={() => {}}
+        pixelSize={{ x: 0.25, y: 0.25 }}
+        lengthEstimated={false}
         {...props}
       />
     </I18nProvider>,
@@ -78,7 +82,7 @@ describe('TourStepEditForm actions', () => {
     renderForm({
       editState: {
         ...editState,
-        pins: [{ id: 'p1', x: 1, y: 1, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000 }],
+        pins: [{ id: 'p1', x: 1, y: 1, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_000, group_id: '' }],
       },
     })
     expect(screen.getByText('Annotations (1)')).toBeTruthy()

@@ -35,8 +35,7 @@ import {
   TourDetail,
   TourSummary,
   adminAddStep,
-  adminAppendStepPin,
-  adminAppendStepShape,
+  adminAppendStepAnnotations,
   adminDeleteStep,
   adminDeleteTour,
   adminGetSlide,
@@ -60,9 +59,10 @@ import {
 import { DEFAULT_PIN_SHAPE, normalizePinShape, normalizeRotationDeg } from '../lib/tourPins'
 import { MAX_FREEHAND_POINTS, findOverCapShape, normalizeShape } from '../lib/tourShapes'
 import { LAYER_PIN_BASE, nextPinZ } from '../lib/tourLayers'
-import { annotationKey, annotationNumbers } from '../lib/tourAnnotationList'
-import { fovFromPhysical, fovToPhysical } from '../lib/tourStepView'
+import { annotationKey, annotationNumbers, annotationRows, expandKeys, openGroupId } from '../lib/tourAnnotationList'
+import { addToGroup, normalizeGroups } from '../lib/tourGroups'
 import { slidePixelSize } from '../lib/scalebar'
+import { FALLBACK_MPP, fovFromPhysical, fovToPhysical } from '../lib/tourStepView'
 import {
   type EditState,
   type Step,
@@ -107,6 +107,11 @@ export default function AdminTourEditor() {
   // whose details are open. Both reset whenever the editor opens or closes.
   const [selectedAnnotationKeys, setSelectedAnnotationKeys] = useState<string[]>([])
   const [openAnnotationKey, setOpenAnnotationKey] = useState<string | null>(null)
+  // The group a newly placed annotation joins ("Draw into this group"), or
+  // null. Mirrored in a ref for the viewer's placement callbacks.
+  const [drawIntoGroupId, setDrawIntoGroupId] = useState<string | null>(null)
+  const drawIntoGroupRef = useRef<string | null>(null)
+  useLayoutEffect(() => { drawIntoGroupRef.current = drawIntoGroupId }, [drawIntoGroupId])
   // The open step's label field (Save brings a blank one into view) and its
   // card (the save bar's "Editing …" scrolls back to it).
   const stepLabelInputRef = useRef<HTMLInputElement>(null)
@@ -232,6 +237,24 @@ export default function AdminTourEditor() {
     return !stepDirty || confirm(t('adminTour.discardChangesConfirm'))
   }
 
+  // The canvas outlines every annotation the ticked rows stand for (a group's
+  // row, all its members), and numbers the members of the open group.
+  const annotationListRows = useMemo(
+    () => (editState ? annotationRows(editState.pins, editState.shapes_l0) : []),
+    [editState],
+  )
+  const highlightedAnnotationKeys = useMemo(
+    () => (editState ? expandKeys(editState.pins, editState.shapes_l0, selectedAnnotationKeys) : []),
+    [editState, selectedAnnotationKeys],
+  )
+  const openAnnotationGroup = openGroupId(annotationListRows, openAnnotationKey)
+  // "Draw into this group" ends with the group (ungrouped, deleted, reloaded).
+  useEffect(() => {
+    if (drawIntoGroupId && !annotationListRows.some((r) => r.kind === 'group' && r.groupId === drawIntoGroupId)) {
+      setDrawIntoGroupId(null)
+    }
+  }, [drawIntoGroupId, annotationListRows])
+
   const viewer = useTourViewer({
     tour,
     slide,
@@ -239,27 +262,35 @@ export default function AdminTourEditor() {
     selectedStep: selected,
     editState,
     editingStep,
-    highlightKeys: selectedAnnotationKeys,
+    highlightKeys: highlightedAnnotationKeys,
+    openGroupId: openAnnotationGroup,
     onAddPin: (x, y) => {
       const id = makePinId()
+      const group = drawIntoGroupRef.current ?? ''
       setEditState((prev) => prev ? {
         ...prev,
-        pins: [...prev.pins, {
-          id,
-          x, y,
-          shape: pendingPinShape ?? DEFAULT_PIN_SHAPE, color: 'red', rotation_deg: 0, label: '',
-          // New pins land on top of every existing annotation.
-          z: nextPinZ(prev.pins, prev.shapes_l0),
-        }],
+        // New pins land on top of every existing annotation; drawn into a
+        // group, on top of the group's members instead.
+        ...addToGroup(prev.pins, prev.shapes_l0, {
+          kind: 'pin',
+          item: {
+            id,
+            x, y,
+            shape: pendingPinShape ?? DEFAULT_PIN_SHAPE, color: 'red', rotation_deg: 0, label: '',
+            z: nextPinZ(prev.pins, prev.shapes_l0),
+            group_id: '',
+          },
+        }, group),
       } : prev)
       setPendingPinShape(null)
       // Open the new pin's details, ready for its label.
       setOpenAnnotationKey(annotationKey('pin', id))
     },
     onAddShape: (shape) => {
+      const group = drawIntoGroupRef.current ?? ''
       setEditState((prev) => prev ? ({
         ...prev,
-        shapes_l0: [...prev.shapes_l0, normalizeShape(shape)],
+        ...addToGroup(prev.pins, prev.shapes_l0, { kind: 'shape', item: normalizeShape(shape) }, group),
       }) : prev)
       setOpenAnnotationKey(annotationKey('shape', shape.id))
     },
@@ -361,6 +392,7 @@ export default function AdminTourEditor() {
     setEditingStepId(null)
     setEditState(null)
     setEditBaseline(null)
+    setDrawIntoGroupId(null)
     setEditRevision(null)
     setStepConflict(null)
     viewer.setAddingPin(false)
@@ -465,6 +497,7 @@ export default function AdminTourEditor() {
       x: viewer.pendingPin.x, y: viewer.pendingPin.y,
       shape: DEFAULT_PIN_SHAPE, color: 'red', rotation_deg: 0, label: '',
       z: LAYER_PIN_BASE,
+      group_id: '',
     }] : []
     const payload: any = {
       order,
@@ -518,6 +551,8 @@ export default function AdminTourEditor() {
       rotation_deg: normalizeRotationDeg(p.rotation_deg),
       label: p.label || '',
       z: p.z,
+      // Group ids are per step: the copy keeps its groups as they are.
+      group_id: p.group_id || '',
     }))
     const clonedShapes: Shape[] = (step.shapes_l0 || []).map((s) => ({
       ...normalizeShape(s),
@@ -589,16 +624,21 @@ export default function AdminTourEditor() {
       ...fovEditFields(step.rotation_deg ?? 0, step.fov_um_w ?? 0, step.fov_um_h ?? 0),
       center_x: String(step.center_x ?? 0),
       center_y: String(step.center_y ?? 0),
-      pins: stepPins(step).map((p) => ({
-        id: p.id || makePinId(),
-        x: p.x, y: p.y,
-        shape: normalizePinShape(p.shape),
-        color: p.color || 'red',
-        rotation_deg: normalizeRotationDeg(p.rotation_deg),
-        label: p.label || '',
-        z: p.z,
-      })),
-      shapes_l0: (step.shapes_l0 || []).map(normalizeShape),
+      // The group rules hold from the start (members together, no group of
+      // one), so a step stored otherwise doesn't open as already changed.
+      ...normalizeGroups(
+        stepPins(step).map((p) => ({
+          id: p.id || makePinId(),
+          x: p.x, y: p.y,
+          shape: normalizePinShape(p.shape),
+          color: p.color || 'red',
+          rotation_deg: normalizeRotationDeg(p.rotation_deg),
+          label: p.label || '',
+          z: p.z,
+          group_id: p.group_id || '',
+        })),
+        (step.shapes_l0 || []).map(normalizeShape),
+      ),
       transition_mode: normalizeTransitionMode(step.transition_mode),
     }
     setEditState(initial)
@@ -612,6 +652,7 @@ export default function AdminTourEditor() {
     setPendingPinShape(null)
     setSelectedAnnotationKeys([])
     setOpenAnnotationKey(null)
+    setDrawIntoGroupId(null)
   }
 
   // `expectedRevision` defaults to the revision the editor holds; "Overwrite
@@ -800,49 +841,49 @@ export default function AdminTourEditor() {
     return sortedSteps[idx + 1]
   }
 
-  // "Copy to next step". The server appends each item inside its own write
-  // transaction (and mints a fresh id for the empty one sent here), so copies
+  // "Copy to next step". The server appends the items inside one write
+  // transaction (and mints fresh ids for the empty ones sent here), so copies
   // racing on one target — clicked in quick succession here, or made from
   // another window — all land, and nothing else on the target is touched.
   // A client-side read-modify-write of the whole list would need a per-target
   // queue and a re-read before every copy and still lose items to other
-  // tabs. Several items go one request each, in list order.
+  // tabs. Several items, a group's members included, go in one request.
   async function copyAnnotationsToNextStep(keys: string[]) {
     // The target and the items are fixed at click time: "the next step" and
-    // the annotations as the author saw them.
+    // the annotations as the author saw them. `keys` are rows of the list: a
+    // group's stands for every member.
     const next = nextStepAfter(editingStepId)
     const state = editStateRef.current
     if (!next || !state || keys.length === 0) return
-    const wanted = new Set(keys)
-    const items: ({ pin: PinItem } | { shape: Shape })[] = []
-    for (const pin of state.pins) if (wanted.has(annotationKey('pin', pin.id))) items.push({ pin })
-    for (const shape of state.shapes_l0) if (wanted.has(annotationKey('shape', shape.id))) items.push({ shape })
-    if (items.length === 0) return
+    const wanted = new Set(expandKeys(state.pins, state.shapes_l0, keys))
+    const pins = state.pins.filter((p) => wanted.has(annotationKey('pin', p.id)))
+    const shapes = state.shapes_l0.filter((sh) => wanted.has(annotationKey('shape', sh.id)))
+    const count = pins.length + shapes.length
+    if (count === 0) return
+    // One annotation copied alone (a member taken from its group) is no
+    // group in the next step. The server re-mints every group it is sent, so
+    // a group copied twice becomes two groups.
+    const ungrouped = count === 1
     setMsg('')
-    let done = 0
-    for (const item of items) {
-      try {
-        const res = 'pin' in item
-          ? await adminAppendStepPin(tid, next.id, { ...item.pin, id: '' })
-          : await adminAppendStepShape(tid, next.id, normalizeShape({ ...item.shape, id: '' }))
-        // The response carries the updated target; mergeStep keeps the newest
-        // revision, so responses arriving out of order can't drop a copy from
-        // the list either. No reload needed.
-        setSteps((prev) => mergeStep(prev, res.step))
-        done += 1
-      } catch (err) {
-        // Coded errors (the per-step annotation cap) say what went wrong.
-        const reason = isApiCodeError(err) ? apiErrorMessage(err, t) : t('adminTour.copyToNextFailed')
-        setMsg(done > 0
-          ? t('adminTour.annot.copyPartialFailed', { done, total: items.length, error: reason })
-          : reason)
-        return
-      }
+    try {
+      // One write: everything lands, or nothing does.
+      const res = await adminAppendStepAnnotations(tid, next.id, {
+        pins: pins.map((p) => ({ ...p, id: '', ...(ungrouped ? { group_id: '' } : {}) })),
+        shapes: shapes.map((sh) => normalizeShape({ ...sh, id: '', ...(ungrouped ? { group_id: '' } : {}) })),
+      })
+      // The response carries the updated target; mergeStep keeps the newest
+      // revision, so responses arriving out of order can't drop a copy from
+      // the list either. No reload needed.
+      setSteps((prev) => mergeStep(prev, res.step))
+    } catch (err) {
+      // Coded errors (the per-step annotation cap) say what went wrong.
+      setMsg(isApiCodeError(err) ? apiErrorMessage(err, t) : t('adminTour.copyToNextFailed'))
+      return
     }
-    if (items.length === 1) {
-      setMsg(t('pin' in items[0] ? 'adminTour.pinCopiedToNext' : 'adminTour.shapeCopiedToNext'))
+    if (count === 1) {
+      setMsg(t(pins.length === 1 ? 'adminTour.pinCopiedToNext' : 'adminTour.shapeCopiedToNext'))
     } else {
-      setMsg(t('adminTour.annot.copiedToNext', { count: items.length }))
+      setMsg(t('adminTour.annot.copiedToNext', { count }))
     }
   }
 
@@ -1287,6 +1328,10 @@ export default function AdminTourEditor() {
                   openKey={openAnnotationKey}
                   setOpenKey={setOpenAnnotationKey}
                   onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
+                  drawIntoGroup={drawIntoGroupId}
+                  setDrawIntoGroup={setDrawIntoGroupId}
+                  pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
+                  lengthEstimated={!!slide && !slidePixelSize(slide)}
                   onApplyCurrentView={applyCurrentViewToEdit}
                   labelInputRef={stepLabelInputRef}
                   fovEstimated={!!slide && !slidePixelSize(slide)}

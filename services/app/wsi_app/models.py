@@ -446,6 +446,9 @@ class StepPin(Base):
     # to 1000000 and shapes to 0, so with no explicit reordering pins sit above
     # shapes (the desired "pins above shapes" default).
     z: Mapped[int] = mapped_column(Integer, default=1000000)
+    # The editor's annotation group ("" = none), shared with StepShape.group_id
+    # across one step. See schemas.PinItem.group_id.
+    group_id: Mapped[str] = mapped_column(String(64), default="")
 
     step: Mapped["Step"] = relationship(back_populates="pins")
 
@@ -455,17 +458,17 @@ class StepPin(Base):
 
 
 class StepShape(Base):
-    """Tour-step shape annotation. Stores rectangles, circles, and freehand
-    strokes, discriminated by `kind`. For freehand, the bounding box
-    (x, y, w, h) is computed from `points` and used for label positioning
-    + overlay placement."""
+    """Tour-step shape annotation. Stores rectangles, circles, freehand
+    strokes, straight lines and brackets, discriminated by `kind`. For the
+    kinds drawn through `points`, the bounding box (x, y, w, h) is computed
+    from them and used for label positioning + overlay placement."""
 
     __tablename__ = "step_shapes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     shape_id: Mapped[str] = mapped_column(String(64), default="")
     step_id: Mapped[int] = mapped_column(ForeignKey("steps.id", ondelete="CASCADE"), index=True)
-    # 'rect' | 'circle' | 'freehand'
+    # 'rect' | 'circle' | 'freehand' | 'line' | 'bracket'
     kind: Mapped[str] = mapped_column(String(16), default="rect")
     x: Mapped[float] = mapped_column(Float, default=0.0)
     y: Mapped[float] = mapped_column(Float, default=0.0)
@@ -476,7 +479,8 @@ class StepShape(Base):
     fill_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     # Fill opacity in [0, 1]; ignored when fill_enabled is false.
     fill_opacity: Mapped[float] = mapped_column(Float, default=0.5)
-    # JSON-encoded list of {x, y} points for freehand strokes; empty for
+    # JSON-encoded list of {x, y} points for the kinds drawn through them
+    # (freehand, line, bracket; schemas.POINT_SHAPE_KINDS); empty for
     # rect/circle. Stored as text so SQLite has no native JSON dep.
     points_json: Mapped[str] = mapped_column(Text, default="")
     # Freehand-only: render the stroke as a smoothed curve (a client-side
@@ -490,6 +494,8 @@ class StepShape(Base):
     # 0 and pins to 1000000, so pins sit above shapes unless reordered. See
     # StepPin.z.
     z: Mapped[int] = mapped_column(Integer, default=0)
+    # See StepPin.group_id.
+    group_id: Mapped[str] = mapped_column(String(64), default="")
 
     step: Mapped["Step"] = relationship(back_populates="shapes")
 

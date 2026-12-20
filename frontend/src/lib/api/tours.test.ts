@@ -89,11 +89,11 @@ describe('expected revisions on the wire', () => {
       { body: { ok: true, id: 'pin-1', revision: 5, step: serverStep } },
       { body: { ok: true, id: 'shape-1', revision: 6, step: serverStep } },
     ])
-    const pin = { id: '', x: 1, y: 2, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: '', z: 3 }
+    const pin = { id: '', x: 1, y: 2, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: '', z: 3, group_id: '' }
     const res = await adminAppendStepPin(3, 7, pin)
     await adminAppendStepShape(3, 7, {
       id: '', kind: 'rect', x: 0, y: 0, w: 1, h: 1, stroke_color: 'red', fill_enabled: false,
-      fill_opacity: 0.5, points: [], smoothing: true, label: '', label_position: 'above', z: 0,
+      fill_opacity: 0.5, points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: '',
     })
     expect(requests[0]).toMatchObject({ method: 'POST', url: '/api/admin/tours/3/steps/7/pins', json: pin })
     expect(requests[1]).toMatchObject({ method: 'POST', url: '/api/admin/tours/3/steps/7/shapes' })
@@ -132,7 +132,7 @@ describe('409 conflicts carry the server copy', () => {
     ])
     const plain = await adminAddStep(3, { order: 1 }, 1).catch((e) => e)
     const capped = await adminAppendStepPin(3, 7, {
-      id: '', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0,
+      id: '', x: 0, y: 0, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 0, group_id: '',
     }).catch((e) => e)
     for (const err of [plain, capped, new Error('boom'), null]) {
       expect(stepConflictOf(err)).toBeNull()

@@ -116,11 +116,24 @@ def _fence_staff_mfa_columns(conn: Connection) -> None:
     """
 
 
+def _fence_annotation_groups(conn: Connection) -> None:
+    """Raises ``schema_version`` to 7 for tour annotation groups
+    (``step_pins.group_id``, ``step_shapes.group_id``) and the ``line`` /
+    ``bracket`` shape kinds. Nothing to transform: the reconciler adds both
+    columns as '' on every existing row, and no stored shape uses the new
+    kinds. The bump is what makes an older server refuse a slide bundle
+    written from here (``slide_transfer``), which it would otherwise import
+    with its groups dropped and its lines refused. Bundles from before this
+    carry neither, so ``slide_transfer.MIN_BUNDLE_SCHEMA_VERSION`` stays 5.
+    """
+
+
 # Ordered ascending by version. Append new migrations here, numbered above
 # BASELINE_SCHEMA_VERSION; never renumber or reorder a migration that may
 # already have run in the field.
 MIGRATIONS: List[Migration] = [
     Migration(6, "add staff two-factor and perf summary columns", _fence_staff_mfa_columns),
+    Migration(7, "add tour annotation groups and line / bracket shapes", _fence_annotation_groups),
 ]
 
 # Fail fast on a duplicate / out-of-order registration.

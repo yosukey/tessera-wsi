@@ -12,12 +12,42 @@ import {
 import {
   SHAPE_KINDS,
   SHAPE_LABEL_POSITIONS,
+  freehandBounds,
   normalizeShapeKind,
   normalizeShapeLabelPosition,
   resolveShapeColor,
 } from '../../lib/tourShapes'
-import { orderAnnotations, reorderAnnotation, type AnnotationKind, type LayerMove } from '../../lib/tourLayers'
-import { annotationRows, existingKeys, removeAnnotations, type AnnotationRow } from '../../lib/tourAnnotationList'
+import type { LayerMove } from '../../lib/tourLayers'
+import {
+  annotationKey,
+  annotationRows,
+  existingKeys,
+  expandKeys,
+  groupKey,
+  removeAnnotations,
+  type AnnotationRow,
+  type GroupRow,
+  type ItemRow,
+} from '../../lib/tourAnnotationList'
+import {
+  groupSummary,
+  groupTogether,
+  leaveGroup,
+  moveBlock,
+  normalizeGroups,
+  recolorGroup,
+  ungroup,
+  type Block,
+} from '../../lib/tourGroups'
+import {
+  BRACKET_ARM_MAX,
+  BRACKET_ARM_MIN,
+  bracketArmRatio,
+  flipBracket,
+  spineLengthUm,
+  withArmRatio,
+} from '../../lib/tourBracket'
+import { formatLengthUm, type PixelSize } from '../../lib/scalebar'
 import type { EditState } from '../../lib/tourEditHelpers'
 
 type T = (key: any, vars?: any) => string
@@ -41,8 +71,17 @@ export interface AnnotationListProps {
   // newly placed annotation can open itself.
   openKey: string | null
   setOpenKey: (key: string | null) => void
-  // Append copies of these annotations to the next step.
+  // Append copies of these annotations (row keys: a group's stands for its
+  // members) to the next step.
   onCopyToNext: (keys: string[]) => void
+  // The group new annotations join as they are placed ("Draw into this
+  // group"), or null. Kept by the editor, which places them.
+  drawIntoGroup: string | null
+  setDrawIntoGroup: (groupId: string | null) => void
+  // µm per level-0 pixel on each axis, for the length of a line or bracket;
+  // estimated when the slide records no pixel size.
+  pixelSize: PixelSize
+  lengthEstimated: boolean
 }
 
 // Accept CSS hex literals in 3/4/6/8 digit forms; the 4/8 digit forms
@@ -56,7 +95,7 @@ function isHexColor(v: string): boolean {
 
 // Unicode glyphs used as compact kind icons in the list and its tools.
 const PIN_SHAPE_ICON: Record<PinShape, string> = { pin: '◆', circle: '●', arrow: '➤' }
-const SHAPE_KIND_ICON: Record<ShapeKind, string> = { rect: '▭', circle: '○', freehand: '〜' }
+const SHAPE_KIND_ICON: Record<ShapeKind, string> = { rect: '▭', circle: '○', freehand: '〜', line: '╱', bracket: '[' }
 
 const smallBtn: React.CSSProperties = { fontSize: 11, lineHeight: 1, padding: '3px 6px' }
 
@@ -122,36 +161,42 @@ export default function TourAnnotationList({
   openKey,
   setOpenKey,
   onCopyToNext,
+  drawIntoGroup,
+  setDrawIntoGroup,
+  pixelSize,
+  lengthEstimated,
 }: AnnotationListProps) {
   const { t } = useI18n()
   const pins = editState.pins
   const shapes = editState.shapes_l0 || []
   const rows = annotationRows(pins, shapes)
-  // Only keys that still name an annotation count (one may have been removed
-  // under the selection).
+  // Only keys that still name a row count (one may have been removed, grouped
+  // or ungrouped under the selection).
   const selected = existingKeys(pins, shapes, selectedKeys)
   const selectedSet = new Set(selected)
+  const selectedItems = expandKeys(pins, shapes, selected)
 
-  // Combined stacking order, bottom → top, for the layer buttons' ends.
-  const layerOrder = orderAnnotations(pins, shapes)
-  const layerPos = new Map<string, number>()
-  layerOrder.forEach((entry, i) => layerPos.set(`${entry.kind}:${entry.item.id}`, i))
-
+  // Every change goes through here, so the group rules (lib/tourGroups) hold
+  // after it: a group left with one member dissolves, members stay together.
+  const commit = (next: { pins: PinItem[]; shapes_l0: Shape[] }) => {
+    setEditState({ ...editState, ...normalizeGroups(next.pins, next.shapes_l0) })
+  }
   const updatePin = (pinId: string, patch: Partial<PinItem>) => {
     setEditState({ ...editState, pins: pins.map((p) => (p.id === pinId ? { ...p, ...patch } : p)) })
   }
   const updateShape = (shapeId: string, patch: Partial<Shape>) => {
     setEditState({ ...editState, shapes_l0: shapes.map((s) => (s.id === shapeId ? { ...s, ...patch } : s)) })
   }
-  const moveAnnotation = (kind: AnnotationKind, id: string, move: LayerMove) => {
-    const next = reorderAnnotation(pins, shapes, kind, id, move)
-    setEditState({ ...editState, pins: next.pins, shapes_l0: next.shapes_l0 })
+  const moveRow = (rowKey: string, move: LayerMove) => {
+    commit(moveBlock(pins, shapes, (b) => blockKey(b) === rowKey, move))
   }
   // Remove annotations from the step (saved with the step, like every other
-  // edit here) and from the selection and the open row.
+  // edit here) and from the selection and the open row. `keys` may name
+  // groups, which stand for all their members.
   const removeKeys = (keys: readonly string[]) => {
-    const gone = new Set(keys)
-    setEditState({ ...editState, ...removeAnnotations(pins, shapes, gone) })
+    const gone = new Set(expandKeys(pins, shapes, keys))
+    keys.forEach((k) => gone.add(k))
+    commit(removeAnnotations(pins, shapes, gone))
     setSelectedKeys(selected.filter((k) => !gone.has(k)))
     if (openKey && gone.has(openKey)) setOpenKey(null)
   }
@@ -159,8 +204,21 @@ export default function TourAnnotationList({
     if (selected.length === 0) return
     // Several at once is easy to do by accident; one is undone by Cancel as
     // cheaply as it was done.
-    if (selected.length > 1 && !confirm(t('adminTour.annot.deleteManyConfirm', { count: selected.length }))) return
+    if (selectedItems.length > 1 && !confirm(t('adminTour.annot.deleteManyConfirm', { count: selectedItems.length }))) return
     removeKeys(selected)
+  }
+  const groupSelected = () => {
+    const pinIds = new Set<string>()
+    const shapeIds = new Set<string>()
+    for (const key of selectedItems) {
+      const [kind, ...rest] = key.split(':')
+      ;(kind === 'pin' ? pinIds : shapeIds).add(rest.join(':'))
+    }
+    const out = groupTogether(pins, shapes, pinIds, shapeIds)
+    if (!out.groupId) return
+    setEditState({ ...editState, pins: out.pins, shapes_l0: out.shapes_l0 })
+    setSelectedKeys([])
+    setOpenKey(groupKey(out.groupId))
   }
   const toggleSelected = (key: string) => {
     setSelectedKeys(selectedSet.has(key) ? selected.filter((k) => k !== key) : [...selected, key])
@@ -191,9 +249,14 @@ export default function TourAnnotationList({
     ? t('adminTour.dragCanvasToTrace')
     : addingShape === 'circle'
     ? t('adminTour.dragCanvasToDrawCircle')
+    : addingShape === 'line'
+    ? t('adminTour.dragCanvasToDrawLine')
+    : addingShape === 'bracket'
+    ? t('adminTour.dragCanvasToDrawBracket')
     : addingShape
     ? t('adminTour.dragCanvasToDraw')
     : null
+  const drawIntoRow = drawIntoGroup ? rows.find((r) => r.kind === 'group' && r.groupId === drawIntoGroup) : undefined
 
   const toolLabelStyle: React.CSSProperties = { fontSize: 11, fontWeight: 700, opacity: 0.7, minWidth: 48 }
   const pressedStyle = (on: boolean): React.CSSProperties => (on
@@ -227,6 +290,17 @@ export default function TourAnnotationList({
           })}
         </div>
         {armedHint && <div role="status" style={{ fontSize: 12, opacity: 0.8 }}>{armedHint}</div>}
+        {drawIntoRow && drawIntoRow.kind === 'group' && (
+          <div role="status" style={{
+            display: 'flex', alignItems: 'center', gap: 6, fontSize: 12,
+            padding: '4px 8px', borderRadius: 8, background: 'var(--color-surface-muted)',
+          }}>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              {t('adminTour.group.drawingInto', { name: groupName(t, drawIntoRow) })}
+            </span>
+            <button type="button" style={smallBtn} onClick={() => setDrawIntoGroup(null)}>{t('adminTour.group.drawDone')}</button>
+          </div>
+        )}
       </div>
 
       {/* Bulk actions for the ticked rows */}
@@ -241,6 +315,9 @@ export default function TourAnnotationList({
           }}
         >
           <span style={{ fontSize: 12, fontWeight: 700 }}>{t('adminTour.annot.selectedCount', { count: selected.length })}</span>
+          <button type="button" onClick={groupSelected} disabled={selectedItems.length < 2} title={t('adminTour.group.makeTitle')}>
+            {t('adminTour.group.make')}
+          </button>
           <button type="button" onClick={() => onCopyToNext(selected)} disabled={!hasNext} title={hasNext ? undefined : t('adminTour.annot.noNextStep')}>
             {t('adminTour.copyToNextStep')}
           </button>
@@ -256,102 +333,264 @@ export default function TourAnnotationList({
           aria-label={t('adminTour.section.annotations')}
           style={{ listStyle: 'none', margin: '8px 0 0', padding: 0, border: '1px solid var(--color-border)', borderRadius: 8, overflow: 'hidden' }}
         >
-          {rows.map((row, i) => (
-            <AnnotationRowItem
-              key={row.key}
-              t={t}
-              row={row}
-              first={i === 0}
-              selected={selectedSet.has(row.key)}
-              open={openKey === row.key}
-              hasNext={hasNext}
-              isTop={(layerPos.get(row.key) ?? 0) === layerOrder.length - 1}
-              isBottom={(layerPos.get(row.key) ?? 0) === 0}
-              onToggleSelected={() => toggleSelected(row.key)}
-              onToggleOpen={() => setOpenKey(openKey === row.key ? null : row.key)}
-              onDelete={() => removeKeys([row.key])}
-              onMove={(m) => moveAnnotation(row.kind, row.item.id, m)}
-              onCopyToNext={() => onCopyToNext([row.key])}
-              updatePin={updatePin}
-              updateShape={updateShape}
-            />
-          ))}
+          {rows.map((row, i) => {
+            const common = {
+              t,
+              first: i === 0,
+              selected: selectedSet.has(row.key),
+              hasNext,
+              isTop: i === 0,
+              isBottom: i === rows.length - 1,
+              onToggleSelected: () => toggleSelected(row.key),
+              onMove: (m: LayerMove) => moveRow(row.key, m),
+            }
+            if (row.kind === 'group') {
+              const open = openKey === row.key || row.members.some((m) => m.key === openKey)
+              return (
+                <GroupRowItem
+                  key={row.key}
+                  {...common}
+                  row={row}
+                  open={open}
+                  openKey={openKey}
+                  setOpenKey={setOpenKey}
+                  drawingInto={drawIntoGroup === row.groupId}
+                  onToggleOpen={() => setOpenKey(open ? null : row.key)}
+                  onDelete={() => {
+                    if (!confirm(t('adminTour.group.deleteConfirm', { name: groupName(t, row), count: row.members.length }))) return
+                    removeKeys([row.key])
+                  }}
+                  onCopyToNext={() => onCopyToNext([row.key])}
+                  onUngroup={() => {
+                    setEditState({ ...editState, ...ungroup(pins, shapes, row.groupId) })
+                    if (drawIntoGroup === row.groupId) setDrawIntoGroup(null)
+                    setOpenKey(null)
+                  }}
+                  onRecolor={(c) => setEditState({ ...editState, ...recolorGroup(pins, shapes, row.groupId, c) })}
+                  onDrawInto={() => setDrawIntoGroup(drawIntoGroup === row.groupId ? null : row.groupId)}
+                  onLeave={(member) => {
+                    commit(leaveGroup(pins, shapes, member.kind, member.item.id))
+                    if (openKey === member.key) setOpenKey(null)
+                  }}
+                  onDeleteMember={(member) => removeKeys([member.key])}
+                  onCopyMemberToNext={(member) => onCopyToNext([member.key])}
+                  updatePin={updatePin}
+                  updateShape={updateShape}
+                  pixelSize={pixelSize}
+                  lengthEstimated={lengthEstimated}
+                />
+              )
+            }
+            return (
+              <AnnotationRowItem
+                key={row.key}
+                {...common}
+                row={row}
+                open={openKey === row.key}
+                onToggleOpen={() => setOpenKey(openKey === row.key ? null : row.key)}
+                onDelete={() => removeKeys([row.key])}
+                onCopyToNext={() => onCopyToNext([row.key])}
+                updatePin={updatePin}
+                updateShape={updateShape}
+                pixelSize={pixelSize}
+                lengthEstimated={lengthEstimated}
+              />
+            )
+          })}
         </ul>
       )}
     </div>
   )
 }
 
-function rowColor(row: AnnotationRow): string {
+// The row key of a block of the stack (see lib/tourGroups.annotationBlocks).
+function blockKey(block: Block): string {
+  if (block.groupId) return groupKey(block.groupId)
+  const e = block.entries[0]
+  return annotationKey(e.kind, e.item.id)
+}
+
+function itemColor(row: ItemRow): string {
   return row.kind === 'pin' ? resolvePinColor(row.item.color) : resolveShapeColor(row.item.stroke_color)
 }
 
-function rowKindLabel(t: T, row: AnnotationRow): string {
-  if (row.kind === 'pin') return `${PIN_SHAPE_ICON[row.item.shape]} ${t(`adminTour.pinShape.${row.item.shape}`)}`
-  const kind = normalizeShapeKind(row.item.kind)
-  return `${SHAPE_KIND_ICON[kind]} ${t(`adminTour.shapeKind.${kind}`)}`
+function rowColor(row: AnnotationRow): string {
+  return row.kind === 'group' ? itemColor(row.members[0]) : itemColor(row)
 }
 
-function AnnotationRowItem({
-  t, row, first, selected, open, hasNext, isTop, isBottom,
-  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, updatePin, updateShape,
-}: {
+// The i18n key of an annotation's kind name.
+function kindKey(entry: { kind: 'pin'; item: PinItem } | { kind: 'shape'; item: Shape }): string {
+  return entry.kind === 'pin' ? `adminTour.pinShape.${entry.item.shape}` : `adminTour.shapeKind.${normalizeShapeKind(entry.item.kind)}`
+}
+
+function rowKindLabel(t: T, row: ItemRow): string {
+  if (row.kind === 'pin') return `${PIN_SHAPE_ICON[row.item.shape]} ${t(kindKey(row))}`
+  return `${SHAPE_KIND_ICON[normalizeShapeKind(row.item.kind)]} ${t(kindKey(row))}`
+}
+
+// A group's name: its first label and what it is made of, e.g.
+// "Vessel invasion (Freehand ×3)".
+export function groupName(t: T, row: GroupRow): string {
+  const { label, counts } = groupSummary(row.entries, kindKey)
+  const kinds = counts.map(([k, n]) => `${t(k)} ×${n}`).join(t('adminTour.group.kindSeparator'))
+  return t('adminTour.group.name', { label: label || t('adminTour.group.unnamed'), kinds })
+}
+
+type RowCommon = {
   t: T
-  row: AnnotationRow
   first: boolean
   selected: boolean
-  open: boolean
   hasNext: boolean
   isTop: boolean
   isBottom: boolean
   onToggleSelected: () => void
-  onToggleOpen: () => void
-  onDelete: () => void
   onMove: (m: LayerMove) => void
-  onCopyToNext: () => void
+}
+
+type DetailProps = {
   updatePin: (id: string, patch: Partial<PinItem>) => void
   updateShape: (id: string, patch: Partial<Shape>) => void
+  pixelSize: PixelSize
+  lengthEstimated: boolean
+}
+
+function rowStyle(first: boolean, selected: boolean, open: boolean): React.CSSProperties {
+  return {
+    borderTop: first ? 'none' : '1px solid var(--color-border)',
+    background: selected ? 'var(--color-brand-50, #ecfdf5)' : open ? 'var(--color-surface-muted)' : undefined,
+  }
+}
+
+const rowLineStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', minHeight: 34, boxSizing: 'border-box' }
+
+const toggleStyle: React.CSSProperties = {
+  flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6,
+  background: 'transparent', border: 'none', padding: '4px 2px', cursor: 'pointer',
+  font: 'inherit', fontSize: 12, color: 'inherit', textAlign: 'left',
+}
+
+function ItemSummary({ t, row, open }: { t: T; row: ItemRow; open: boolean }) {
+  const labelText = (row.item.label || '').trim()
+  return (
+    <>
+      <span style={{ opacity: 0.7, flexShrink: 0 }}>{rowKindLabel(t, row)}</span>
+      {row.kind === 'pin' && row.item.shape === 'arrow' && (
+        <span style={{ fontSize: 11, opacity: 0.65, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+          {Math.round(normalizeRotationDeg(row.item.rotation_deg))}°
+        </span>
+      )}
+      <span style={{
+        flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        fontStyle: labelText ? 'normal' : 'italic', opacity: labelText ? 1 : 0.5,
+      }}>
+        {labelText || t('adminTour.untitledItem')}
+      </span>
+      <span aria-hidden style={{ flexShrink: 0, opacity: 0.6 }}>{open ? '▾' : '▸'}</span>
+    </>
+  )
+}
+
+function ItemDetails({ t, row, updatePin, updateShape, pixelSize, lengthEstimated }: { t: T; row: ItemRow } & DetailProps) {
+  return row.kind === 'pin'
+    ? <PinDetails t={t} pin={row.item} update={(patch) => updatePin(row.item.id, patch)} />
+    : <ShapeDetails t={t} shape={row.item} update={(patch) => updateShape(row.item.id, patch)} pixelSize={pixelSize} lengthEstimated={lengthEstimated} />
+}
+
+function AnnotationRowItem({
+  t, row, first, selected, open, hasNext, isTop, isBottom,
+  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, ...details
+}: RowCommon & DetailProps & {
+  row: ItemRow
+  open: boolean
+  onToggleOpen: () => void
+  onDelete: () => void
+  onCopyToNext: () => void
 }) {
   const detailsId = React.useId()
-  const labelText = (row.item.label || '').trim()
-  const color = rowColor(row)
   return (
-    <li
-      style={{
-        borderTop: first ? 'none' : '1px solid var(--color-border)',
-        background: selected ? 'var(--color-brand-50, #ecfdf5)' : open ? 'var(--color-surface-muted)' : undefined,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', minHeight: 34, boxSizing: 'border-box' }}>
+    <li style={rowStyle(first, selected, open)}>
+      <div style={rowLineStyle}>
         <input
           type="checkbox"
           checked={selected}
           onChange={onToggleSelected}
           aria-label={t('adminTour.annot.select', { number: row.number })}
         />
-        <IndexBadge label={row.number} bgColor={color} />
+        <IndexBadge label={row.number} bgColor={itemColor(row)} />
+        <button type="button" onClick={onToggleOpen} aria-expanded={open} aria-controls={detailsId} style={toggleStyle}>
+          <ItemSummary t={t} row={row} open={open} />
+        </button>
         <button
           type="button"
-          onClick={onToggleOpen}
-          aria-expanded={open}
-          aria-controls={detailsId}
-          style={{
-            flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6,
-            background: 'transparent', border: 'none', padding: '4px 2px', cursor: 'pointer',
-            font: 'inherit', fontSize: 12, color: 'inherit', textAlign: 'left',
-          }}
+          onClick={onDelete}
+          aria-label={t('adminTour.annot.delete', { number: row.number })}
+          title={t('adminTour.annot.delete', { number: row.number })}
+          style={smallBtn}
         >
-          <span style={{ opacity: 0.7, flexShrink: 0 }}>{rowKindLabel(t, row)}</span>
-          {row.kind === 'pin' && row.item.shape === 'arrow' && (
-            <span style={{ fontSize: 11, opacity: 0.65, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-              {Math.round(normalizeRotationDeg(row.item.rotation_deg))}°
-            </span>
-          )}
-          <span style={{
-            flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            fontStyle: labelText ? 'normal' : 'italic', opacity: labelText ? 1 : 0.5,
-          }}>
-            {labelText || t('adminTour.untitledItem')}
+          ✕
+        </button>
+      </div>
+
+      {open && (
+        <div id={detailsId} style={{ padding: '2px 8px 10px 36px', display: 'grid', gap: 8 }}>
+          <ItemDetails t={t} row={row} {...details} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, opacity: 0.8 }}>{t('adminTour.annot.layer')}</span>
+            <LayerControls t={t} isTop={isTop} isBottom={isBottom} onMove={onMove} />
+            <button
+              type="button"
+              onClick={onCopyToNext}
+              disabled={!hasNext}
+              title={hasNext ? undefined : t('adminTour.annot.noNextStep')}
+              style={{ ...smallBtn, marginLeft: 'auto' }}
+            >
+              {t('adminTour.copyToNextStep')}
+            </button>
+          </div>
+        </div>
+      )}
+    </li>
+  )
+}
+
+function GroupRowItem({
+  t, row, first, selected, open, hasNext, isTop, isBottom, openKey, setOpenKey, drawingInto,
+  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, onUngroup, onRecolor, onDrawInto,
+  onLeave, onDeleteMember, onCopyMemberToNext, ...details
+}: RowCommon & DetailProps & {
+  row: GroupRow
+  open: boolean
+  openKey: string | null
+  setOpenKey: (key: string | null) => void
+  drawingInto: boolean
+  onToggleOpen: () => void
+  onDelete: () => void
+  onCopyToNext: () => void
+  onUngroup: () => void
+  onRecolor: (color: string) => void
+  onDrawInto: () => void
+  onLeave: (member: ItemRow) => void
+  onDeleteMember: (member: ItemRow) => void
+  onCopyMemberToNext: (member: ItemRow) => void
+}) {
+  const detailsId = React.useId()
+  const name = groupName(t, row)
+  const firstMember = row.members[0]
+  const color = firstMember.kind === 'pin' ? firstMember.item.color : firstMember.item.stroke_color
+  return (
+    <li style={rowStyle(first, selected, open)}>
+      <div style={rowLineStyle}>
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={onToggleSelected}
+          aria-label={t('adminTour.annot.select', { number: row.number })}
+        />
+        <IndexBadge label={row.number} bgColor={rowColor(row)} />
+        <button type="button" onClick={onToggleOpen} aria-expanded={open} aria-controls={detailsId} style={toggleStyle}>
+          <span aria-hidden style={{ opacity: 0.7, flexShrink: 0 }}>▣</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
+            {name}
           </span>
           <span aria-hidden style={{ flexShrink: 0, opacity: 0.6 }}>{open ? '▾' : '▸'}</span>
         </button>
@@ -368,18 +607,110 @@ function AnnotationRowItem({
 
       {open && (
         <div id={detailsId} style={{ padding: '2px 8px 10px 36px', display: 'grid', gap: 8 }}>
-          {row.kind === 'pin'
-            ? <PinDetails t={t} pin={row.item} update={(patch) => updatePin(row.item.id, patch)} />
-            : <ShapeDetails t={t} shape={row.item} update={(patch) => updateShape(row.item.id, patch)} />}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 12, opacity: 0.8 }}>{t('adminTour.annot.layer')}</span>
-            <LayerControls t={t} isTop={isTop} isBottom={isBottom} onMove={onMove} />
+            <button type="button" style={smallBtn} aria-pressed={drawingInto} onClick={onDrawInto} title={t('adminTour.group.drawIntoTitle')}>
+              ✎ {t('adminTour.group.drawInto')}
+            </button>
+            <button type="button" style={smallBtn} onClick={onUngroup}>{t('adminTour.group.ungroup')}</button>
             <button
               type="button"
               onClick={onCopyToNext}
               disabled={!hasNext}
               title={hasNext ? undefined : t('adminTour.annot.noNextStep')}
               style={{ ...smallBtn, marginLeft: 'auto' }}
+            >
+              {t('adminTour.copyToNextStep')}
+            </button>
+          </div>
+          <ColorControls
+            t={t}
+            color={color}
+            names="adminTour.shapeColor"
+            pickerLabel={t('adminTour.group.colorPicker')}
+            onChange={onRecolor}
+          >
+            <span style={{ fontSize: 12, opacity: 0.85 }}>{t('adminTour.group.color')}</span>
+          </ColorControls>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, opacity: 0.8 }}>{t('adminTour.annot.layer')}</span>
+            <LayerControls t={t} isTop={isTop} isBottom={isBottom} onMove={onMove} />
+          </div>
+          <ul
+            aria-label={t('adminTour.group.members', { name })}
+            style={{ listStyle: 'none', margin: 0, padding: 0, border: '1px solid var(--color-border)', borderRadius: 6, background: 'var(--color-surface)' }}
+          >
+            {row.members.map((member, k) => (
+              <MemberRowItem
+                key={member.key}
+                t={t}
+                row={member}
+                first={k === 0}
+                open={openKey === member.key}
+                hasNext={hasNext}
+                onToggleOpen={() => setOpenKey(openKey === member.key ? row.key : member.key)}
+                onLeave={() => onLeave(member)}
+                onDelete={() => onDeleteMember(member)}
+                onCopyToNext={() => onCopyMemberToNext(member)}
+                {...details}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+    </li>
+  )
+}
+
+function MemberRowItem({
+  t, row, first, open, hasNext, onToggleOpen, onLeave, onDelete, onCopyToNext, ...details
+}: DetailProps & {
+  t: T
+  row: ItemRow
+  first: boolean
+  open: boolean
+  hasNext: boolean
+  onToggleOpen: () => void
+  onLeave: () => void
+  onDelete: () => void
+  onCopyToNext: () => void
+}) {
+  const detailsId = React.useId()
+  return (
+    <li style={{ borderTop: first ? 'none' : '1px solid var(--color-border)' }}>
+      <div style={{ ...rowLineStyle, minHeight: 30 }}>
+        <IndexBadge label={row.number} bgColor={itemColor(row)} />
+        <button type="button" onClick={onToggleOpen} aria-expanded={open} aria-controls={detailsId} style={toggleStyle}>
+          <ItemSummary t={t} row={row} open={open} />
+        </button>
+        <button
+          type="button"
+          onClick={onLeave}
+          aria-label={t('adminTour.group.leave', { number: row.number })}
+          title={t('adminTour.group.leave', { number: row.number })}
+          style={smallBtn}
+        >
+          ⤴
+        </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          aria-label={t('adminTour.annot.delete', { number: row.number })}
+          title={t('adminTour.annot.delete', { number: row.number })}
+          style={smallBtn}
+        >
+          ✕
+        </button>
+      </div>
+      {open && (
+        <div id={detailsId} style={{ padding: '2px 8px 10px 30px', display: 'grid', gap: 8 }}>
+          <ItemDetails t={t} row={row} {...details} />
+          <div>
+            <button
+              type="button"
+              onClick={onCopyToNext}
+              disabled={!hasNext}
+              title={hasNext ? t('adminTour.group.copyMemberTitle') : t('adminTour.annot.noNextStep')}
+              style={smallBtn}
             >
               {t('adminTour.copyToNextStep')}
             </button>
@@ -422,15 +753,52 @@ function PinDetails({ t, pin, update }: { t: T; pin: PinItem; update: (patch: Pa
   )
 }
 
-function ShapeDetails({ t, shape, update }: { t: T; shape: Shape; update: (patch: Partial<Shape>) => void }) {
+function ShapeDetails({ t, shape, update, pixelSize, lengthEstimated }: {
+  t: T
+  shape: Shape
+  update: (patch: Partial<Shape>) => void
+  pixelSize: PixelSize
+  lengthEstimated: boolean
+}) {
   const kind = normalizeShapeKind(shape.kind)
+  // A bracket's new vertices, with the bounding box that goes with them.
+  const setPoints = (points: Shape['points']) => update({ points, ...freehandBounds(points) })
+  const straight = kind === 'line' || kind === 'bracket'
+  const armPct = Math.round(bracketArmRatio(shape.points) * 100)
   return (
     <>
       <ShapeStyleControls
         t={t}
         style={{ stroke_color: shape.stroke_color, fill_enabled: shape.fill_enabled, fill_opacity: shape.fill_opacity }}
         onChange={(patch) => update(patch)}
+        fillable={!straight}
       />
+      {straight && (
+        <div style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+          {t('adminTour.shapeLength', { length: formatLengthUm(spineLengthUm(shape.points, pixelSize)) })}
+          {lengthEstimated && <span style={{ marginLeft: 6, color: 'var(--color-text-muted)' }}>({t('adminTour.fovEstimatedShort')})</span>}
+        </div>
+      )}
+      {kind === 'bracket' && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span>{t('adminTour.bracket.arm')}</span>
+            <input
+              type="range"
+              min={Math.round(BRACKET_ARM_MIN * 100)}
+              max={Math.round(BRACKET_ARM_MAX * 100)}
+              step={1}
+              value={armPct}
+              onChange={(e) => setPoints(withArmRatio(shape.points, Number(e.target.value) / 100))}
+              style={{ width: 110 }}
+            />
+            <span style={{ minWidth: 34, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{armPct}%</span>
+          </label>
+          <button type="button" style={smallBtn} onClick={() => setPoints(flipBracket(shape.points))}>
+            ⇋ {t('adminTour.bracket.flip')}
+          </button>
+        </div>
+      )}
       {kind === 'freehand' && (
         <label style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <input
@@ -551,15 +919,18 @@ export function ColorControls({
   )
 }
 
-// Color / fill / opacity controls used in a shape's details.
+// Color / fill / opacity controls used in a shape's details. `fillable` is
+// false for the kinds that are only a stroke (line, bracket).
 function ShapeStyleControls({
   t,
   style,
   onChange,
+  fillable = true,
 }: {
   t: T
   style: { stroke_color: string; fill_enabled: boolean; fill_opacity: number }
   onChange: (patch: { stroke_color?: string; fill_enabled?: boolean; fill_opacity?: number }) => void
+  fillable?: boolean
 }) {
   return (
     <div style={{ display: 'grid', gap: 6 }}>
@@ -573,7 +944,7 @@ function ShapeStyleControls({
         <span style={{ fontSize: 12, opacity: 0.85 }}>{t('adminTour.shapeStrokeColor')}</span>
       </ColorControls>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+      {fillable && <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
           <input
             type="checkbox"
@@ -598,7 +969,7 @@ function ShapeStyleControls({
             {Math.round(style.fill_opacity * 100)}%
           </span>
         </label>
-      </div>
+      </div>}
     </div>
   )
 }

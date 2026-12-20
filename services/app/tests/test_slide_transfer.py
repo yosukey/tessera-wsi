@@ -117,6 +117,15 @@ def _build_source(db, attach_wsi, *, published=True):
                      x=0.0, y=0.0, w=5.0, h=5.0, stroke_color="red",
                      smoothing=False,
                      label="r", label_position="above", z=7))
+    # A grouped pair: a line and a bracket.
+    db.add(StepShape(shape_id="ln1", step_id=step.id, kind="line",
+                     x=0.0, y=0.0, w=10.0, h=1.0,
+                     points_json='[{"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 0.0}]',
+                     group_id="grp-a", z=8))
+    db.add(StepShape(shape_id="br1", step_id=step.id, kind="bracket",
+                     x=0.0, y=0.0, w=2.0, h=10.0,
+                     points_json='[{"x": 2.0, "y": 0.0}, {"x": 0.0, "y": 0.0}, {"x": 0.0, "y": 10.0}, {"x": 2.0, "y": 10.0}]',
+                     group_id="grp-a", z=9))
     db.commit()
 
     adir = tour_asset_dir(tour.public_id)
@@ -271,6 +280,13 @@ def test_export_import_round_trip_copy(client, admin_headers, db_session, attach
     assert sh.kind == "rect" and sh.stroke_color == "red" and sh.z == 7
     # The per-shape smoothing flag survives export -> import (not just defaulted).
     assert sh.smoothing is False
+    # Lines and brackets keep their vertices, and the group survives.
+    ln = db_session.query(StepShape).filter_by(step_id=step.id, shape_id="ln1").one()
+    br = db_session.query(StepShape).filter_by(step_id=step.id, shape_id="br1").one()
+    assert ln.kind == "line" and len(json.loads(ln.points_json)) == 2
+    assert br.kind == "bracket" and len(json.loads(br.points_json)) == 4
+    assert ln.group_id == br.group_id == "grp-a"
+    assert sh.group_id == "" and pin.group_id == ""
     # Tour asset copied under the new public_id.
     assert os.path.isfile(os.path.join(tour_asset_dir(new_tour.public_id), "pic.png"))
     # ... but not the markup payload that no upload could have stored.

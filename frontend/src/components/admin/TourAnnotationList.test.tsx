@@ -3,6 +3,7 @@ import React, { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
+import type { ShapeKind } from '../../lib/api'
 import type { EditState } from '../../lib/tourEditHelpers'
 import { pin, shape } from '../../test/annotations'
 import TourAnnotationList from './TourAnnotationList'
@@ -21,10 +22,14 @@ const base: EditState = {
 
 // Holds the editor-owned state the list is controlled by, so the tests see
 // it change the way the page would.
-function Harness({ initial = base, hasNext = true, onCopyToNext = () => {}, initialOpen = null as string | null }) {
+function Harness({
+  initial = base, hasNext = true, onCopyToNext = () => {}, initialOpen = null as string | null,
+  addingShape = null as ShapeKind | null,
+}) {
   const [editState, setEditState] = useState(initial)
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [openKey, setOpenKey] = useState<string | null>(initialOpen)
+  const [drawIntoGroup, setDrawIntoGroup] = useState<string | null>(null)
   return (
     <I18nProvider>
       <TourAnnotationList
@@ -35,7 +40,7 @@ function Harness({ initial = base, hasNext = true, onCopyToNext = () => {}, init
         setAddingPin={() => {}}
         pendingPinShape={null}
         setPendingPinShape={() => {}}
-        addingShape={null}
+        addingShape={addingShape}
         setAddingShape={() => {}}
         cancelDraft={() => {}}
         selectedKeys={selectedKeys}
@@ -43,8 +48,17 @@ function Harness({ initial = base, hasNext = true, onCopyToNext = () => {}, init
         openKey={openKey}
         setOpenKey={setOpenKey}
         onCopyToNext={onCopyToNext}
+        drawIntoGroup={drawIntoGroup}
+        setDrawIntoGroup={setDrawIntoGroup}
+        pixelSize={{ x: 0.25, y: 0.25 }}
+        lengthEstimated={false}
       />
-      <output data-testid="counts">{`${editState.pins.length}/${editState.shapes_l0.length}`}</output>
+      <span data-testid="counts">{`${editState.pins.length}/${editState.shapes_l0.length}`}</span>
+      <span data-testid="groups">
+        {[...editState.pins, ...editState.shapes_l0].map((a) => `${a.id}=${a.group_id || '-'}`).join(' ')}
+      </span>
+      <span data-testid="drawInto">{drawIntoGroup ?? ''}</span>
+      <span data-testid="points">{JSON.stringify(editState.shapes_l0.map((sh) => sh.points))}</span>
     </I18nProvider>
   )
 }
@@ -144,5 +158,151 @@ describe('TourAnnotationList', () => {
     render(<Harness initial={{ ...base, pins: [], shapes_l0: [] }} />)
     expect(screen.queryByRole('list')).toBeNull()
     expect(screen.getByText(/No annotations yet/)).toBeTruthy()
+  })
+})
+
+// p2 (arrow, top) and s1 (Margin) grouped; p1 between them in z is moved
+// below, so the group is the top row.
+const grouped: EditState = {
+  ...base,
+  pins: [pin('p1', 1_000_000, { label: 'Tumour' }), pin('p2', 1_000_001, { shape: 'arrow', group_id: 'g1' })],
+  shapes_l0: [shape('s1', 0, { label: 'Margin', group_id: 'g1' })],
+}
+const GROUP_NAME = 'Margin (Arrow ×1, Rectangle ×1)'
+
+function groupIds() {
+  return screen.getByTestId('groups').textContent
+}
+
+describe('TourAnnotationList groups', () => {
+  it('groups the ticked rows into one row, opened, members numbered under it', () => {
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #3' }))
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Group' }))
+    // One id for both, the pin in between left out.
+    const [p1, p2, s1] = groupIds()!.split(' ')
+    expect(p1).toBe('p1=-')
+    expect(p2.split('=')[1]).toBe(s1.split('=')[1])
+    expect(p2.split('=')[1]).toMatch(/^grp/)
+    // The selection is spent; the group is open with its members.
+    expect(screen.queryByRole('toolbar')).toBeNull()
+    const members = within(screen.getByRole('list', { name: `Members of ${GROUP_NAME}` })).getAllByRole('listitem')
+    expect(members.map((li) => li.textContent?.match(/^#\d+-\d+/)?.[0])).toEqual(['#1-1', '#1-2'])
+    expect(members[0].textContent).toContain('Arrow')
+    expect(members[1].textContent).toContain('Margin')
+    expect(screen.getByRole('button', { name: 'Delete #2' })).toBeTruthy()
+  })
+
+  it('needs two annotations to make a group', () => {
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    expect((screen.getByRole('button', { name: 'Group' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows a group as one row named by its label and what it holds', () => {
+    render(<Harness initial={grouped} />)
+    const top = within(screen.getByRole('list', { name: 'Annotations' })).getAllByRole('listitem')
+    expect(top).toHaveLength(2)
+    expect(top[0].textContent).toContain('#1')
+    expect(top[0].textContent).toContain(GROUP_NAME)
+    expect(top[1].textContent).toContain('Tumour')
+    expect(screen.queryByRole('list', { name: `Members of ${GROUP_NAME}` })).toBeNull()
+  })
+
+  it('takes a member out, and a group left with one member dissolves', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Take #1-2 out of the group' }))
+    expect(groupIds()).toBe('p1=- p2=- s1=-')
+    expect(screen.queryByRole('list', { name: `Members of ${GROUP_NAME}` })).toBeNull()
+    expect(screen.getByTestId('counts').textContent).toBe('2/1')
+  })
+
+  it('ungroups, keeping every member', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ungroup' }))
+    expect(groupIds()).toBe('p1=- p2=- s1=-')
+    expect(screen.getByTestId('counts').textContent).toBe('2/1')
+  })
+
+  it('asks before deleting a whole group', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<Harness initial={grouped} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete #1' }))
+    expect(confirm).toHaveBeenCalledWith(`Delete ${GROUP_NAME} and its 2 annotations?`)
+    expect(screen.getByTestId('counts').textContent).toBe('2/1')
+    confirm.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete #1' }))
+    expect(screen.getByTestId('counts').textContent).toBe('1/0')
+  })
+
+  it('recolors every member at once', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Green' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ungroup' }))
+    // The members now show their own colour controls one by one.
+    fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Margin'))!)
+    expect(screen.getByRole('button', { name: 'Green' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('arms "draw into this group" and shows it until done', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    const drawInto = screen.getByRole('button', { name: /Draw into this group/ })
+    fireEvent.click(drawInto)
+    expect(drawInto.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('drawInto').textContent).toBe('g1')
+    expect(screen.getByRole('status').textContent).toContain(`New annotations join ${GROUP_NAME}`)
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.getByTestId('drawInto').textContent).toBe('')
+  })
+
+  it('copies one member on its own, and the whole group from its row', () => {
+    const onCopyToNext = vi.fn()
+    render(<Harness initial={grouped} initialOpen="shape:s1" onCopyToNext={onCopyToNext} />)
+    const copies = screen.getAllByRole('button', { name: 'Copy to next step' })
+    expect(copies).toHaveLength(2)
+    fireEvent.click(copies[1])
+    expect(onCopyToNext).toHaveBeenLastCalledWith(['shape:s1'])
+    fireEvent.click(copies[0])
+    expect(onCopyToNext).toHaveBeenLastCalledWith(['group:g1'])
+  })
+})
+
+describe('TourAnnotationList lines and brackets', () => {
+  // A 400 px spine top → bottom ("["), arms 10 % of it; 0.25 µm/px.
+  const bracket: EditState = {
+    ...base,
+    pins: [],
+    shapes_l0: [shape('b1', 0, {
+      kind: 'bracket', x: 0, y: 0, w: 40, h: 400,
+      points: [{ x: 40, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 400 }, { x: 40, y: 400 }],
+    })],
+  }
+
+  it('shows the drawing hint for the line tool', () => {
+    render(<Harness addingShape="line" />)
+    expect(screen.getByRole('status').textContent).toContain('draw a line')
+  })
+
+  it('shows a bracket\'s length in µm, with no fill option', () => {
+    render(<Harness initial={bracket} initialOpen="shape:b1" />)
+    expect(screen.getByText(/Length: 100 µm/)).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: 'Fill' })).toBeNull()
+  })
+
+  it('sets the arm length and flips the arms', () => {
+    render(<Harness initial={bracket} initialOpen="shape:b1" />)
+    const arm = screen.getByRole('slider', { name: /Arm length/ }) as HTMLInputElement
+    expect(arm.value).toBe('10')
+    fireEvent.change(arm, { target: { value: '25' } })
+    expect(JSON.parse(screen.getByTestId('points').textContent!)[0]).toEqual([
+      { x: 100, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 400 }, { x: 100, y: 400 },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: /Flip/ }))
+    const flipped = JSON.parse(screen.getByTestId('points').textContent!)[0]
+    expect(flipped[0]).toEqual({ x: -100, y: 0 })
+    expect(flipped[3]).toEqual({ x: -100, y: 400 })
+    // The arm length holds across a flip.
+    expect((screen.getByRole('slider', { name: /Arm length/ }) as HTMLInputElement).value).toBe('25')
   })
 })

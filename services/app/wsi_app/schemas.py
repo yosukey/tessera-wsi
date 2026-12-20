@@ -1,6 +1,7 @@
+import json
 import math
 import re
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List, Dict
 
 
@@ -21,7 +22,13 @@ def _finite_or_raise(value: float, name: str) -> float:
     return value
 
 
-_VALID_SHAPE_KINDS = {"rect", "circle", "freehand"}
+_VALID_SHAPE_KINDS = {"rect", "circle", "freehand", "line", "bracket"}
+# Kinds drawn through their ``points`` (a stroke, a segment, a bracket's
+# polyline); rect / circle are their box alone and store no points.
+POINT_SHAPE_KINDS = frozenset({"freehand", "line", "bracket"})
+# Kinds whose geometry is a fixed number of vertices: a line's two ends, a
+# bracket's four corners (arm end, spine start, spine end, arm end).
+SHAPE_KIND_POINT_COUNTS = {"line": 2, "bracket": 4}
 _VALID_SHAPE_LABEL_POSITIONS = {"above", "below", "center"}
 # Mirrors the frontend's PinShape union (lib/api/tours). "circle" is the
 # StepPin.shape column default.
@@ -88,6 +95,25 @@ _MAX_TOUR_STEPS = 100
 _MAX_TOUR_FREEHAND_POINTS = 300_000
 
 
+def _valid_group_id(v: str) -> str:
+    # group_id is a String(64) column, like the annotation ids.
+    if len(v) > _MAX_ANNOTATION_ID_LEN:
+        raise ValueError(f"group_id must be {_MAX_ANNOTATION_ID_LEN} characters or fewer")
+    if _TITLE_CTRL_CHAR_RE.search(v):
+        raise ValueError("group_id contains control characters")
+    return v
+
+
+def shape_points_json(sh) -> str:
+    """StepShape.points_json for a validated Shape: its vertices for the kinds
+    drawn through them, "" for rect / circle (so those rows stay compact).
+    The one encoding every writer uses (step writes, append, slide import),
+    which _serializers._STORED_POINTS_RE recognises."""
+    if sh.kind in POINT_SHAPE_KINDS and sh.points:
+        return json.dumps([{"x": p.x, "y": p.y} for p in sh.points])
+    return ""
+
+
 def freehand_point_count(shapes) -> int:
     """Total vertices across ``shapes`` (validated Shape items)."""
     return sum(len(sh.points) for sh in shapes)
@@ -129,6 +155,8 @@ class Shape(BaseModel):
     # Stacking order; see LAYER_PIN_BASE. Shapes default to 0 so pins (which
     # default to LAYER_PIN_BASE) sit above them unless explicitly reordered.
     z: int = 0
+    # The group this shape belongs to ("" = none); see PinItem.group_id.
+    group_id: str = ""
 
     @field_validator("z")
     @classmethod
@@ -136,6 +164,20 @@ class Shape(BaseModel):
         if not -_MAX_LAYER_Z <= v <= _MAX_LAYER_Z:
             raise ValueError(f"z must be within +/-{_MAX_LAYER_Z}")
         return v
+
+    @field_validator("group_id")
+    @classmethod
+    def _group_id_bounded(cls, v: str) -> str:
+        return _valid_group_id(v)
+
+    @model_validator(mode="after")
+    def _points_match_kind(self) -> "Shape":
+        # A line or a bracket is exactly its vertices: any other count is a
+        # client bug, not a shape the renderer could guess at.
+        want = SHAPE_KIND_POINT_COUNTS.get(self.kind)
+        if want is not None and len(self.points) != want:
+            raise ValueError(f"a {self.kind} shape must have exactly {want} points")
+        return self
 
     @field_validator("id")
     @classmethod
@@ -235,6 +277,11 @@ class PinItem(BaseModel):
     # Stacking order; see LAYER_PIN_BASE. Pins default to LAYER_PIN_BASE so they
     # sit above shapes (which default to 0) unless explicitly reordered.
     z: int = LAYER_PIN_BASE
+    # The group this pin belongs to ("" = none). Pins and shapes of one step
+    # that share a group_id are one annotation to the editor (moved, copied,
+    # recoloured and deleted together); viewers draw them as they are. Groups
+    # don't nest. The editor keeps a group to two or more members.
+    group_id: str = ""
 
     @field_validator("z")
     @classmethod
@@ -242,6 +289,11 @@ class PinItem(BaseModel):
         if not -_MAX_LAYER_Z <= v <= _MAX_LAYER_Z:
             raise ValueError(f"z must be within +/-{_MAX_LAYER_Z}")
         return v
+
+    @field_validator("group_id")
+    @classmethod
+    def _group_id_bounded(cls, v: str) -> str:
+        return _valid_group_id(v)
 
     @field_validator("id")
     @classmethod
@@ -598,6 +650,14 @@ class AdminMeUpdateIn(BaseModel):
     current_password: str = Field(max_length=1024)
     username: Optional[str] = Field(default=None, max_length=255)
     new_password: Optional[str] = Field(default=None, max_length=1024)
+
+class AnnotationBatchIn(BaseModel):
+    """Body of ``admin_append_step_annotations``: pins and shapes appended to
+    a step in one write (all or none). Each item's id, and each group id,
+    is re-minted where the step already uses it."""
+    pins: List[PinItem] = Field(default_factory=list, max_length=_MAX_STEP_PINS)
+    shapes: List[Shape] = Field(default_factory=list, max_length=_MAX_STEP_SHAPES)
+
 
 class StepReorderIn(BaseModel):
     step_ids: List[int]

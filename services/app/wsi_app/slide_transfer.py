@@ -78,7 +78,7 @@ from .openslide_utils import make_thumbnail, read_slide_properties
 from .schemas import (
     DEFAULT_TRANSITION_MODE, PinItem, Shape, StepOut, StepUpdateIn, TRANSITION_MODES,
     _MAX_STEP_FREEHAND_POINTS, _MAX_STEP_PINS, _MAX_STEP_SHAPES, _MAX_TOUR_FREEHAND_POINTS,
-    _MAX_TOUR_STEPS, freehand_point_count,
+    _MAX_TOUR_STEPS, freehand_point_count, shape_points_json,
 )
 from .slide_credit import bundle_credit
 from .version import APP_VERSION
@@ -2044,13 +2044,10 @@ def _create_step(db: Session, tour_id: int, st: dict, tour_remap: dict) -> None:
             pin_id=p.id, step_id=step.id, x=p.x, y=p.y,
             shape=p.shape or "circle", color=p.color or "red",
             rotation_deg=p.rotation_deg, label=p.label or "",
-            z=p.z,
+            z=p.z, group_id=p.group_id,
         ))
     for sh in f["shapes"]:
-        if sh.kind == "freehand" and sh.points:
-            points_json = json.dumps([{"x": pt.x, "y": pt.y} for pt in sh.points])
-        else:
-            points_json = ""
+        points_json = shape_points_json(sh)
         db.add(StepShape(
             shape_id=sh.id, step_id=step.id, kind=sh.kind,
             x=sh.x, y=sh.y, w=sh.w, h=sh.h,
@@ -2059,7 +2056,7 @@ def _create_step(db: Session, tour_id: int, st: dict, tour_remap: dict) -> None:
             points_json=points_json, smoothing=bool(sh.smoothing),
             label=sh.label or "",
             label_position=sh.label_position,
-            z=sh.z,
+            z=sh.z, group_id=sh.group_id,
         ))
 
 

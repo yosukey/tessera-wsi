@@ -100,6 +100,10 @@ export default function TourStepEditForm({
   openKey,
   setOpenKey,
   onCopyToNext,
+  drawIntoGroup,
+  setDrawIntoGroup,
+  pixelSize,
+  lengthEstimated,
   onApplyCurrentView,
   labelInputRef,
   fovEstimated,
@@ -244,6 +248,10 @@ export default function TourStepEditForm({
           openKey={openKey}
           setOpenKey={setOpenKey}
           onCopyToNext={onCopyToNext}
+          drawIntoGroup={drawIntoGroup}
+          setDrawIntoGroup={setDrawIntoGroup}
+          pixelSize={pixelSize}
+          lengthEstimated={lengthEstimated}
         />
       </FoldableSection>
 
