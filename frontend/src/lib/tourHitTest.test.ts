@@ -82,6 +82,23 @@ describe('hitTestAnnotations', () => {
   it('takes the topmost of two annotations under the click', () => {
     const pins = [pin('low', 1, { x: 100, y: 100 }), pin('high', 2, { x: 104, y: 100 })]
     expect(hitTestAnnotations(pins, [], { x: 102, y: 80 }, identity)).toBe('pin:high')
+    // Inside two shapes the same size, away from their outlines: the upper.
+    const shapes = [shape('under', 0, { x: 0, y: 0, w: 100, h: 100 }), shape('over', 1, { x: 0, y: 0, w: 100, h: 100 })]
+    expect(hitTestAnnotations([], shapes, { x: 50, y: 50 }, identity)).toBe('shape:over')
+  })
+
+  it('finds a circle by its inside', () => {
+    const shapes = [shape('c', 0, { kind: 'circle', x: 0, y: 0, w: 100, h: 100 })]
+    expect(hitTestAnnotations([], shapes, { x: 50, y: 50 }, identity)).toBe('shape:c')
+    expect(hitTestAnnotations([], shapes, { x: 3, y: 3 }, identity)).toBeNull()
+  })
+
+  it('finds a filled three-point stroke by its inside', () => {
+    const shapes = [shape('f', 0, {
+      kind: 'freehand', fill_enabled: true, smoothing: false,
+      points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }],
+    })]
+    expect(hitTestAnnotations([], shapes, { x: 80, y: 30 }, identity)).toBe('shape:f')
   })
 
   it('measures in screen pixels, through zoom and rotation', () => {

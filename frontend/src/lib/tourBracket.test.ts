@@ -68,6 +68,9 @@ describe('stored brackets', () => {
   it('read back their spine and arm length', () => {
     expect(spineLength(b)).toBe(100)
     expect(bracketArmRatio(b)).toBeCloseTo(0.2, 9)
+    // Not a bracket, or one with no spine: the default arm.
+    expect(bracketArmRatio([{ x: 0, y: 0 }, { x: 0, y: 100 }])).toBe(BRACKET_ARM_DEFAULT)
+    expect(bracketArmRatio([{ x: 10, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 10, y: 0 }])).toBe(BRACKET_ARM_DEFAULT)
     expect(spineLength([{ x: 0, y: 0 }, { x: 3, y: 4 }])).toBe(5)
     // Measured with each axis's pixel size.
     expect(spineLengthUm(b, { x: 0.25, y: 0.5 })).toBe(50)

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // lands on image pixel (x, y)).
 type FakeViewer = {
   element: HTMLDivElement
-  fire: (name: string, ev: Record<string, unknown>) => void
+  fire: (name: string, ev: Record<string, unknown>) => Record<string, unknown>
   overlays: HTMLElement[]
   viewport: { setRotation: ReturnType<typeof vi.fn>; fitBounds: ReturnType<typeof vi.fn> }
 }
@@ -31,8 +31,12 @@ vi.mock('openseadragon', () => {
       overlays: [] as HTMLElement[],
       addOverlay(o: { element: HTMLElement }) { v.overlays.push(o.element) },
       removeOverlay: () => {},
+      // One event for every handler, as OSD raises it; returned so a test
+      // can read what the handlers did to it.
       fire: (name: string, ev: Record<string, unknown>) => {
-        for (const fn of handlers[name] || []) fn({ preventDefaultAction: false, ...ev })
+        const e = { preventDefaultAction: false, ...ev }
+        for (const fn of handlers[name] || []) fn(e)
+        return e
       },
       viewport: {
         getRotation: () => 0,
@@ -263,6 +267,20 @@ describe('useTourViewer shape drawing', () => {
     expect(end.y).toBeCloseTo(100 * Math.sin(Math.PI / 12))
   })
 
+  it('shows the line snapped the same way while it is dragged on a turned viewer', async () => {
+    const { v } = await mount(baseArgs())
+    ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 100, y: 0 }, shift: true })
+    })
+    await waitFor(() => expect(latest.draftShape?.kind).toBe('line'))
+    const end = latest.draftShape!.points[1]
+    expect(end.x).toBeCloseTo(100 * Math.cos(Math.PI / 12))
+    expect(end.y).toBeCloseTo(100 * Math.sin(Math.PI / 12))
+  })
+
   it('keeps the snap of a drag that held Shift until just before the release', async () => {
     const { v } = await mount(baseArgs())
     act(() => latest.setAddingShape('line'))
@@ -385,7 +403,7 @@ describe('useTourViewer canvas and list linkage', () => {
   }
   const click = (v: FakeViewer, x: number, y: number, extra: Record<string, unknown> = {}) => {
     v.fire('canvas-press', { position: { x, y } })
-    v.fire('canvas-click', { position: { x, y }, quick: true, ...extra })
+    return v.fire('canvas-click', { position: { x, y }, quick: true, ...extra })
   }
 
   it('picks the annotation clicked on the edited step', async () => {
@@ -398,6 +416,26 @@ describe('useTourViewer canvas and list linkage', () => {
     expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
     act(() => click(v, 400, 400))
     expect(onPickAnnotation).toHaveBeenCalledTimes(3)
+  })
+
+  it('adds to the selection on a Ctrl or Shift click read off the browser event', async () => {
+    const { v } = await mount(editing())
+    act(() => click(v, 100, 82, { originalEvent: { ctrlKey: true } }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 100, 82, { originalEvent: { shiftKey: true } }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', true)
+    act(() => click(v, 100, 82, { originalEvent: {} }))
+    expect(onPickAnnotation).toHaveBeenLastCalledWith('pin:p1', false)
+  })
+
+  it('keeps a click that picks from also acting on the slide, and leaves other clicks alone', async () => {
+    const { v } = await mount(editing())
+    let picked: Record<string, unknown> = {}
+    let missed: Record<string, unknown> = {}
+    act(() => { picked = click(v, 100, 82) })
+    act(() => { missed = click(v, 400, 400) })
+    expect(picked.preventDefaultAction).toBe(true)
+    expect(missed.preventDefaultAction).toBe(false)
   })
 
   it('picks nothing after a pan, while drawing, or on a step only peeked at', async () => {

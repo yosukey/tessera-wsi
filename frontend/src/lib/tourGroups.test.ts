@@ -76,6 +76,11 @@ describe('moveBlock', () => {
     const out = moveBlock([], shapes, (b) => b.groupId === null && b.entries[0].item.id === 'c', 'backward')
     expect(stack(out)).toEqual(['shape:c', 'shape:a', 'shape:b', 'shape:d'])
   })
+
+  it('moves a block forward from the middle by one', () => {
+    const out = moveBlock([], shapes, (b) => b.groupId === null && b.entries[0].item.id === 'c', 'forward')
+    expect(stack(out)).toEqual(['shape:a', 'shape:b', 'shape:d', 'shape:c'])
+  })
 })
 
 describe('groupTogether', () => {
@@ -115,6 +120,13 @@ describe('ungroup, leaveGroup and recolorGroup', () => {
     expect(one.shapes_l0.map((s) => s.group_id)).toEqual(['g', '', 'g'])
     const two = leaveGroup(one.pins, one.shapes_l0, 'shape', 'a')
     expect(two.shapes_l0.map((s) => s.group_id)).toEqual(['', '', ''])
+  })
+
+  it('takes a pin out, leaving the others in', () => {
+    const pins = [pin('p', 1_000_000, { group_id: 'g' }), pin('q', 1_000_001, { group_id: 'g' })]
+    const out = leaveGroup(pins, [shape('a', 0, { group_id: 'g' })], 'pin', 'p')
+    expect(out.pins.map((p) => p.group_id)).toEqual(['', 'g'])
+    expect(out.shapes_l0.map((s) => s.group_id)).toEqual(['g'])
   })
 
   it('recolours pins and shape strokes', () => {

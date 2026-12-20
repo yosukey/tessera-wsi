@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The API module is the editor's only I/O; the OpenSeadragon-backed viewer
@@ -151,6 +151,7 @@ describe('AdminTourEditor step add / duplicate and the tour revision', () => {
     api.adminAddStep.mockResolvedValue({ id: 3, revision: 6 })
     mount()
     await screen.findByText('2. Step 2')
+    expect(screen.queryByText(/The step you were editing was deleted elsewhere/)).toBeNull()
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
     expect(screen.getByRole('textbox', { name: 'Label' })).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: 'Duplicate' })[0])
@@ -204,6 +205,65 @@ describe('AdminTourEditor duplicate of a step at its point budget', () => {
     await waitFor(() => expect(api.adminAddStep).toHaveBeenCalledTimes(1))
     const sent = JSON.parse(api.adminAddStep.mock.calls[0][1].shapes_l0) as { points: unknown[] }[]
     expect(sent.reduce((n, s) => n + s.points.length, 0)).toBe(50_000)
+  })
+})
+
+describe('AdminTourEditor annotations kept as stored', () => {
+  const stored = (): TourStep => ({
+    ...step(1, 1),
+    pins: [
+      { id: 'p1', x: 5, y: 5, shape: 'circle', color: 'blue', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: 'g1' },
+      { id: 'p2', x: 9, y: 9, shape: 'pin', color: '#123456', rotation_deg: 0, label: '', z: 1_000_001, group_id: 'g1' },
+    ],
+  })
+
+  it('duplicates a step with its pins\' colours and groups', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [stored()]))
+    api.adminAddStep.mockResolvedValue({ id: 3, revision: 6 })
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate' }))
+    await waitFor(() => expect(api.adminAddStep).toHaveBeenCalledTimes(1))
+    const pins = JSON.parse(api.adminAddStep.mock.calls[0][1].pins) as { color: string; group_id: string }[]
+    expect(pins.map((p) => [p.color, p.group_id])).toEqual([['blue', 'g1'], ['#123456', 'g1']])
+  })
+
+  it('opens and saves a step with its pins\' colours and groups', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [stored()]))
+    api.adminUpdateStep.mockRejectedValue(new Error('offline'))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    const pins = api.adminUpdateStep.mock.calls[0][2].pins as { color: string; group_id: string }[]
+    expect(pins.map((p) => [p.color, p.group_id])).toEqual([['blue', 'g1'], ['#123456', 'g1']])
+  })
+
+  const lined = (): TourStep => ({
+    ...step(1, 1),
+    shapes_l0: [{
+      id: 'l1', kind: 'line', x: 0, y: 0, w: 400, h: 0, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+      points: [{ x: 0, y: 0 }, { x: 400, y: 0 }], smoothing: false, label: '', label_position: 'above', z: 0, group_id: '',
+    }],
+  })
+  async function openLine() {
+    api.adminGetTour.mockResolvedValue(detail(5, [lined()]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    act(() => { viewerArgs.current!.onPickAnnotation('shape:l1', false) })
+    return screen.getByText(/Length:/).textContent
+  }
+
+  it('measures a line with the slide\'s pixel size', async () => {
+    expect(await openLine()).toMatch(/^Length: 100 µm$/)
+  })
+
+  it('measures a line with a stand-in pixel size, marked, on a slide without one', async () => {
+    api.adminGetSlide.mockResolvedValue({ ...SLIDE, mpp_x: null, mpp_y: null })
+    expect(await openLine()).toMatch(/^Length: 200 µm\s*\(estimated\)$/)
   })
 })
 
@@ -334,6 +394,62 @@ describe('AdminTourEditor save bar', () => {
     expect(fireEvent.keyDown(window, { key: 's', metaKey: true, repeat: true })).toBe(false)
     expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(true)
     expect(api.adminUpdateStep).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves keys that only look like Ctrl+S to the browser', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    api.adminUpdateStep.mockResolvedValue({ step: { ...step(1, 1), label: 'Renamed', revision: 2 }, revision: 2 })
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
+    for (const key of [
+      { key: 's' }, { key: 'S', shiftKey: true }, { key: 's', ctrlKey: true, shiftKey: true },
+      { key: 's', ctrlKey: true, altKey: true }, { key: 'c', ctrlKey: true }, { key: 's', altKey: true },
+    ]) {
+      expect(fireEvent.keyDown(window, key)).toBe(true)
+    }
+    await act(async () => {})
+    expect(api.adminUpdateStep).not.toHaveBeenCalled()
+    // Caps Lock on: still Ctrl+S.
+    expect(fireEvent.keyDown(window, { key: 'S', ctrlKey: true })).toBe(false)
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows the step conflict on the save bar, with its choices', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    api.adminUpdateStep.mockRejectedValue(
+      new ApiCodeError('adminTour.apiErr.stepConflict', undefined, { ...step(1, 1), label: 'Theirs', revision: 3 }),
+    )
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Mine' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const bar = await screen.findByRole('region', { name: 'Save step' })
+    expect(await within(bar).findByRole('button', { name: 'Overwrite with mine' })).toBeTruthy()
+    expect(within(bar).getByRole('button', { name: 'Reload (discard my changes)' })).toBeTruthy()
+  })
+
+  it('names an unlabelled step on the save bar', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [{ ...step(1, 1), label: '' }]))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    expect(screen.getByRole('region', { name: 'Save step' }).textContent).toContain('Editing 1. (unlabeled)')
+  })
+
+  it('keeps the other steps closed while a save is out', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
+    api.adminUpdateStep.mockReturnValue(new Promise(() => {}))
+    mount()
+    await screen.findByText('2. Step 2')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    const other = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement
+    expect(other.disabled).toBe(false)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('saves a colour still being typed as a code when Ctrl+S is pressed in its box', async () => {
@@ -509,6 +625,7 @@ describe('AdminTourEditor annotations picked on the canvas', () => {
     expect(screen.getByRole('list', { name: /^Members of Margin/ })).toBeTruthy()
     expect(viewerArgs.current!.openGroupId).toBe('g1')
     expect(screen.queryByDisplayValue('Margin')).toBeNull()
+    expect(expanded().some((txt) => txt?.includes('(unlabeled)'))).toBe(false)
     pick('shape:s2')
     // The member's own details, inside the open group.
     expect(expanded().some((txt) => txt?.includes('(unlabeled)'))).toBe(true)
@@ -524,6 +641,24 @@ describe('AdminTourEditor annotations picked on the canvas', () => {
     expect([...viewerArgs.current!.highlightKeys].sort()).toEqual(['pin:p1', 'shape:s1', 'shape:s2'])
     pick('pin:p1', true)
     expect(screen.getByRole('toolbar', { name: '1 selected' })).toBeTruthy()
+    expect([...viewerArgs.current!.highlightKeys].sort()).toEqual(['shape:s1', 'shape:s2'])
+  })
+
+  it('keeps drawing into a group while the group is there', async () => {
+    await openStep()
+    pick('shape:s2')
+    fireEvent.click(screen.getByRole('button', { name: /Draw into this group/ }))
+    await act(async () => {})
+    expect(screen.getByRole('status').textContent).toContain('New annotations join Margin')
+    // A shape drawn now joins it.
+    act(() => {
+      viewerArgs.current!.onAddShape({
+        id: 's3', kind: 'rect', x: 20, y: 20, w: 5, h: 5, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+        points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: '',
+      })
+    })
+    pick('shape:s1')
+    expect(within(screen.getByRole('list', { name: /^Members of Margin/ })).getAllByRole('listitem')).toHaveLength(3)
   })
 
   it('passes the hovered row on to the canvas, a group as its members', async () => {

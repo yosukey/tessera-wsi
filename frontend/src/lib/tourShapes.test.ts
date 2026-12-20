@@ -133,6 +133,33 @@ describe('line and bracket shapes', () => {
     const line = createShapeOverlay(normalizeShape({ ...bracket, kind: 'line', points: bracket.points.slice(1, 3) }), null)
     expect(line.root.querySelector('path')!.getAttribute('d')).toBe('M 0 0 L 0 400')
   })
+
+  it('give their points as shares of the box, for the label to follow; other kinds give none', () => {
+    expect(createShapeOverlay(normalizeShape(bracket), '#1').outline).toEqual([
+      { x: 1, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 },
+    ])
+    const stroke = { ...bracket, kind: 'freehand' as const }
+    expect(createShapeOverlay(normalizeShape(stroke), '#1').outline).toBeNull()
+  })
+
+  it('place a straight up-and-down or side-to-side line in the middle of its flat box', () => {
+    const upright = { ...bracket, kind: 'line' as const, x: 10, y: 0, w: 0, h: 100, points: [{ x: 10, y: 0 }, { x: 10, y: 100 }] }
+    expect(createShapeOverlay(normalizeShape(upright), '#1').outline).toEqual([{ x: 0.5, y: 0 }, { x: 0.5, y: 1 }])
+    const flat = { ...bracket, kind: 'line' as const, x: 0, y: 20, w: 100, h: 0, points: [{ x: 0, y: 20 }, { x: 100, y: 20 }] }
+    expect(createShapeOverlay(normalizeShape(flat), '#1').outline).toEqual([{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }])
+  })
+})
+
+describe('freehand strokes', () => {
+  const stroke = (smoothing: boolean) => createShapeOverlay(normalizeShape({
+    id: 'f', kind: 'freehand', x: 0, y: -40, w: 120, h: 80, stroke_color: 'red', smoothing, points: wiggle(100),
+  }), null).root.querySelector('path')!.getAttribute('d')!
+
+  it('are drawn through their points as sampled when smoothing is off, and as a curve when on', () => {
+    expect(stroke(false)).toMatch(/^M [^C]* L /)
+    expect(stroke(false)).not.toContain('C')
+    expect(stroke(true)).toContain(' C ')
+  })
 })
 
 describe('shape badge placement', () => {

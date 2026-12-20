@@ -3,7 +3,7 @@ import React, { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
-import type { ShapeKind } from '../../lib/api'
+import type { PinShape, ShapeKind } from '../../lib/api'
 import type { EditState } from '../../lib/tourEditHelpers'
 import { pin, shape } from '../../test/annotations'
 import TourAnnotationList from './TourAnnotationList'
@@ -26,8 +26,15 @@ function Harness({
   initial = base, hasNext = true, onCopyToNext = () => {}, initialOpen = null as string | null,
   addingShape = null as ShapeKind | null,
   onHoverKey = undefined as undefined | ((key: string | null) => void),
+  // Hold the drawing tools in state (as the viewer hook does: a shape tool
+  // drops an armed pin) instead of leaving them fixed.
+  liveTools = false,
+  lengthEstimated = false,
 }) {
   const [editState, setEditState] = useState(initial)
+  const [toolPin, setToolPin] = useState(false)
+  const [toolPinShape, setToolPinShape] = useState<PinShape | null>(null)
+  const [toolShape, setToolShape] = useState<ShapeKind | null>(addingShape)
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [openKey, setOpenKey] = useState<string | null>(initialOpen)
   const [drawIntoGroup, setDrawIntoGroup] = useState<string | null>(null)
@@ -37,12 +44,12 @@ function Harness({
         editState={editState}
         setEditState={setEditState}
         hasNext={hasNext}
-        addingPin={false}
-        setAddingPin={() => {}}
-        pendingPinShape={null}
-        setPendingPinShape={() => {}}
-        addingShape={addingShape}
-        setAddingShape={() => {}}
+        addingPin={liveTools ? toolPin : false}
+        setAddingPin={liveTools ? (on: boolean) => { setToolPin(on); if (on) setToolShape(null) } : () => {}}
+        pendingPinShape={liveTools ? toolPinShape : null}
+        setPendingPinShape={liveTools ? setToolPinShape : () => {}}
+        addingShape={liveTools ? toolShape : addingShape}
+        setAddingShape={liveTools ? (k: ShapeKind | null) => { setToolShape(k); if (k) setToolPin(false) } : () => {}}
         cancelDraft={() => {}}
         selectedKeys={selectedKeys}
         setSelectedKeys={setSelectedKeys}
@@ -52,9 +59,10 @@ function Harness({
         drawIntoGroup={drawIntoGroup}
         setDrawIntoGroup={setDrawIntoGroup}
         pixelSize={{ x: 0.25, y: 0.25 }}
-        lengthEstimated={false}
+        lengthEstimated={lengthEstimated}
         onHoverKey={onHoverKey}
       />
+      <span data-testid="tools">{`${toolPin}/${toolPinShape ?? '-'}/${toolShape ?? '-'}`}</span>
       <span data-testid="counts">{`${editState.pins.length}/${editState.shapes_l0.length}`}</span>
       <span data-testid="groups">
         {[...editState.pins, ...editState.shapes_l0].map((a) => `${a.id}=${a.group_id || '-'}`).join(' ')}
@@ -163,6 +171,134 @@ describe('TourAnnotationList', () => {
     render(<Harness initial={{ ...base, pins: [], shapes_l0: [] }} />)
     expect(screen.queryByRole('list')).toBeNull()
     expect(screen.getByText(/No annotations yet/)).toBeTruthy()
+    expect(screen.queryByText(/Click an annotation on the slide/)).toBeNull()
+  })
+
+  it('marks each row with the icon of its kind', () => {
+    render(<Harness />)
+    const r = rows()
+    expect(r[0].textContent).toContain('➤ Arrow')
+    expect(r[1].textContent).toContain('◆ Pin')
+    expect(r[2].textContent).toContain('▭ Rectangle')
+    expect(screen.getByText(/Click an annotation on the slide/)).toBeTruthy()
+  })
+
+  it('unticks a row', () => {
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #3' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    expect(screen.getByRole('toolbar', { name: '1 selected' })).toBeTruthy()
+    expect((screen.getByRole('checkbox', { name: 'Select #3' }) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('deletes a single ticked row from the toolbar without asking', () => {
+    const confirm = vi.spyOn(window, 'confirm')
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #3' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }))
+    expect(confirm).not.toHaveBeenCalled()
+    expect(screen.getByTestId('counts').textContent).toBe('2/0')
+  })
+
+  it('keeps the open row open when another one is deleted', () => {
+    render(<Harness initialOpen="pin:p1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete #3' }))
+    expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+  })
+
+  it('cannot send the bottom row further back, nor bring the top one further forward', () => {
+    render(<Harness initialOpen="shape:s1" />)
+    const disabled = (name: string) => (screen.getByRole('button', { name }) as HTMLButtonElement).disabled
+    expect([disabled('Send backward'), disabled('Send to back')]).toEqual([true, true])
+    expect([disabled('Bring forward'), disabled('Bring to front')]).toEqual([false, false])
+    cleanup()
+    render(<Harness initialOpen="pin:p2" />)
+    expect([disabled('Send backward'), disabled('Send to back')]).toEqual([false, false])
+    expect([disabled('Bring forward'), disabled('Bring to front')]).toEqual([true, true])
+  })
+})
+
+describe('TourAnnotationList drawing tools', () => {
+  const tool = (row: 'Markers' | 'Shapes', name: RegExp) =>
+    within(screen.getByText(row).parentElement!).getByRole('button', { name })
+
+  it('arms a marker, switches to another, and disarms it when pressed again', () => {
+    render(<Harness liveTools />)
+    fireEvent.click(tool('Markers', /Circle/))
+    expect(screen.getByTestId('tools').textContent).toBe('true/circle/-')
+    expect(tool('Markers', /Cancel/).getAttribute('aria-pressed')).toBe('true')
+    expect(tool('Markers', /Pin/).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(tool('Markers', /Pin/))
+    expect(screen.getByTestId('tools').textContent).toBe('true/pin/-')
+    fireEvent.click(tool('Markers', /Cancel/))
+    expect(screen.getByTestId('tools').textContent).toBe('false/-/-')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('arms a shape tool, which drops an armed marker, and disarms it when pressed again', () => {
+    render(<Harness liveTools />)
+    fireEvent.click(tool('Markers', /Arrow/))
+    fireEvent.click(tool('Shapes', /Rectangle/))
+    expect(screen.getByTestId('tools').textContent).toBe('false/-/rect')
+    expect(tool('Shapes', /Cancel/).getAttribute('aria-pressed')).toBe('true')
+    expect(tool('Shapes', /Line/).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(tool('Shapes', /Cancel/))
+    expect(screen.getByTestId('tools').textContent).toBe('false/-/-')
+  })
+})
+
+describe('TourAnnotationList details', () => {
+  it('offers turning for an arrow only', () => {
+    render(<Harness initialOpen="pin:p2" />)
+    fireEvent.click(screen.getByRole('button', { name: '+45°' }))
+    expect(rows()[0].textContent).toContain('135°')
+    cleanup()
+    render(<Harness initialOpen="pin:p1" />)
+    expect(screen.queryByRole('button', { name: '+45°' })).toBeNull()
+  })
+
+  it('shows a custom colour in the colour code box', () => {
+    const custom = { ...base, pins: [pin('p1', 1_000_000, { label: 'Tumour', color: '#123456' })] }
+    render(<Harness initial={custom} initialOpen="pin:p1" />)
+    expect((screen.getByPlaceholderText('#rrggbb') as HTMLInputElement).value).toBe('#123456')
+  })
+
+  const line: EditState = {
+    ...base,
+    pins: [],
+    shapes_l0: [shape('l1', 0, {
+      kind: 'line', x: 0, y: 0, w: 400, h: 0, points: [{ x: 0, y: 0 }, { x: 400, y: 0 }],
+    })],
+  }
+
+  it('shows a line\'s length, marked when the pixel size is estimated', () => {
+    render(<Harness initial={line} initialOpen="shape:l1" />)
+    expect(screen.getByText(/Length: 100 µm/).textContent).not.toContain('estimated')
+    expect(screen.queryByRole('checkbox', { name: 'Fill' })).toBeNull()
+    cleanup()
+    render(<Harness initial={line} initialOpen="shape:l1" lengthEstimated />)
+    expect(screen.getByText(/Length: 100 µm/).textContent).toContain('estimated')
+  })
+
+  it('offers smoothing for a freehand stroke only, ticked unless turned off', () => {
+    const stroke = (smoothing: boolean): EditState => ({
+      ...base,
+      pins: [],
+      shapes_l0: [shape('f1', 0, { kind: 'freehand', smoothing, points: [{ x: 0, y: 0 }, { x: 5, y: 5 }, { x: 9, y: 2 }] })],
+    })
+    render(<Harness initial={stroke(false)} initialOpen="shape:f1" />)
+    const box = screen.getByRole('checkbox', { name: 'Smooth curve' }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    expect(box.checked).toBe(true)
+    cleanup()
+    render(<Harness initial={stroke(true)} initialOpen="shape:f1" />)
+    expect((screen.getByRole('checkbox', { name: 'Smooth curve' }) as HTMLInputElement).checked).toBe(true)
+    cleanup()
+    render(<Harness initialOpen="shape:s1" />)
+    expect(screen.queryByRole('checkbox', { name: 'Smooth curve' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'Fill' })).toBeTruthy()
   })
 })
 
@@ -228,6 +364,29 @@ describe('TourAnnotationList groups', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ungroup' }))
     expect(groupIds()).toBe('p1=- p2=- s1=-')
     expect(screen.getByTestId('counts').textContent).toBe('2/1')
+  })
+
+  it('stops drawing into a group once it is ungrouped', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    fireEvent.click(screen.getByRole('button', { name: /Draw into this group/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Ungroup' }))
+    expect(screen.getByTestId('drawInto').textContent).toBe('')
+  })
+
+  it('keeps the group open when a member leaves it, and closes a member\'s own row as it leaves', () => {
+    const three: EditState = { ...grouped, pins: grouped.pins.map((p) => ({ ...p, group_id: 'g1' })) }
+    const members = () => screen.queryByRole('list', { name: /^Members of / })
+    render(<Harness initial={three} initialOpen="group:g1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Take #1-3 out of the group' }))
+    expect(groupIds()).toBe('p1=g1 p2=g1 s1=-')
+    expect(members()).not.toBeNull()
+    cleanup()
+    // Members run top of the stack first: p2, p1, s1.
+    render(<Harness initial={three} initialOpen="pin:p1" />)
+    expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Take #1-2 out of the group' }))
+    expect(groupIds()).toBe('p1=- p2=g1 s1=g1')
+    expect(screen.queryByDisplayValue('Tumour')).toBeNull()
   })
 
   it('asks before deleting a ticked group from the toolbar, as for its members', () => {
