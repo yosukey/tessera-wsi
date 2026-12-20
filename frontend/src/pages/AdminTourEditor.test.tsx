@@ -160,6 +160,11 @@ describe('AdminTourEditor step add / duplicate and the tour revision', () => {
     // shown in full (the open one's neighbours fold to one line).
     expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(true)
     expect(screen.getAllByText(/^center=/)).toHaveLength(2)
+    // Said beside the duplicate's own message, until a step is opened again.
+    expect(screen.getByText('Step duplicated')).toBeTruthy()
+    expect(screen.getByText(/The step you were editing was deleted elsewhere/)).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    expect(screen.queryByText(/The step you were editing was deleted elsewhere/)).toBeNull()
   })
 
   it('expects the reloaded revision once the reload has brought the new step in', async () => {

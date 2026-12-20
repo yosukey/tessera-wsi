@@ -913,7 +913,12 @@ export function ColorControls({
     ? PIN_COLORS[color as keyof typeof PIN_COLORS]
     : color || ''
   const [hexDraft, setHexDraft] = React.useState<string>('')
-  React.useEffect(() => { setHexDraft(shownHex) }, [shownHex])
+  // Whether a colour was typed since the box last showed the current one.
+  const typed = React.useRef(false)
+  React.useEffect(() => {
+    setHexDraft(shownHex)
+    typed.current = false
+  }, [shownHex])
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -959,12 +964,19 @@ export function ColorControls({
         maxLength={32}
         placeholder="#rrggbb"
         aria-label={pickerLabel}
-        onChange={(e) => setHexDraft(e.target.value)}
+        onChange={(e) => {
+          typed.current = true
+          setHexDraft(e.target.value)
+        }}
         onBlur={() => {
           // Only a colour typed here: passing through the box must not turn a
           // named colour into its hex, nor give a group's members one colour.
+          // Typed, it applies even when it is the one shown (a group's first
+          // member's, which the others may not have).
+          if (!typed.current) return
+          typed.current = false
           const next = hexDraft.trim()
-          if (isHexColor(next) && next.toLowerCase() !== shownHex.toLowerCase()) onChange(next)
+          if (isHexColor(next)) onChange(next)
         }}
         style={{ width: 96, fontSize: 12, fontFamily: 'monospace' }}
       />

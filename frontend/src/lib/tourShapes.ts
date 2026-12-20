@@ -288,12 +288,16 @@ function hexToRgba(color: string, alpha: number): string {
 //     stay screen-horizontal. null when there is nothing to rotate.
 //   - labelEl / badgeEl: held so applyShapeLabelTransforms can update their
 //     pixel offsets as the rotated AABB changes (rotation OR zoom).
+//   - outline: for a line or bracket, its points as fractions of the box
+//     (0..1). Its turned box can be far larger than the stroke, so label and
+//     badge go by these instead; null for the other kinds.
 export type ShapeOverlay = {
   root: HTMLElement
   labelRotator: HTMLElement | null
   labelEl: HTMLElement | null
   labelPosition: ShapeLabelPosition
   badgeEl: HTMLElement | null
+  outline?: ShapePoint[] | null
 }
 
 // 0×0 anchor at the shape's center. Rotating it by -viewportRotationDeg
@@ -375,14 +379,51 @@ export function createShapeOverlay(shape: Shape, index: number | string | null =
   }
 
   if (!labelEl && !badgeEl) {
-    return { root, labelRotator: null, labelEl: null, labelPosition, badgeEl: null }
+    return { root, labelRotator: null, labelEl: null, labelPosition, badgeEl: null, outline: null }
   }
 
   const rotator = buildShapeLabelRotator()
   if (labelEl) rotator.appendChild(labelEl)
   if (badgeEl) rotator.appendChild(badgeEl)
   root.appendChild(rotator)
-  return { root, labelRotator: rotator, labelEl, labelPosition, badgeEl }
+  const points = Array.isArray(shape.points) ? shape.points : []
+  const outline = (kind === 'line' || kind === 'bracket') && points.length >= 2
+    ? points.map((p) => ({
+      x: shape.w > 0 ? (p.x - shape.x) / shape.w : 0.5,
+      y: shape.h > 0 ? (p.y - shape.y) / shape.h : 0.5,
+    }))
+    : null
+  return { root, labelRotator: rotator, labelEl, labelPosition, badgeEl, outline }
+}
+
+// The shape's extent on screen, in pixels from its center (the rotator's
+// origin): its box turned by the view, or a line's or bracket's own points.
+function screenExtent(overlay: ShapeOverlay, W: number, H: number, rad: number) {
+  const c = Math.abs(Math.cos(rad))
+  const s = Math.abs(Math.sin(rad))
+  const hw = (W * c + H * s) / 2
+  const hh = (W * s + H * c) / 2
+  if (!overlay.outline || !overlay.outline.length) return { left: -hw, right: hw, top: -hh, bottom: hh }
+  // The root turns by the view's rotation (CSS rotate: clockwise, y down).
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
+  for (const f of overlay.outline) {
+    const lx = (f.x - 0.5) * W
+    const ly = (f.y - 0.5) * H
+    const sx = lx * cos - ly * sin
+    const sy = lx * sin + ly * cos
+    left = Math.min(left, sx)
+    right = Math.max(right, sx)
+    top = Math.min(top, sy)
+    bottom = Math.max(bottom, sy)
+  }
+  return { left, right, top, bottom }
+}
+
+// A CSS pixel length, rounded off to a hundredth.
+function px(v: number): string {
+  return `${Math.round(v * 100) / 100}px`
 }
 
 // Pixel gap between the rotated AABB edge and the label/badge.
@@ -408,38 +449,35 @@ export function applyShapeLabelTransforms(
   rotator.style.transform = theta === 0 ? '' : `rotate(${-theta}deg)`
 
   const rad = (theta * Math.PI) / 180
-  const c = Math.abs(Math.cos(rad))
-  const s = Math.abs(Math.sin(rad))
-  const hwRot = (W * c + H * s) / 2
-  const hhRot = (W * s + H * c) / 2
+  const ext = screenExtent(overlay, W, H, rad)
+  const cx = (ext.left + ext.right) / 2
+  const cy = (ext.top + ext.bottom) / 2
 
   if (overlay.labelEl) {
     const el = overlay.labelEl
+    el.style.left = px(cx)
     if (overlay.labelPosition === 'below') {
-      el.style.left = '0px'
-      el.style.top = `${hhRot + SHAPE_LABEL_PAD}px`
+      el.style.top = px(ext.bottom + SHAPE_LABEL_PAD)
       el.style.transform = 'translate(-50%, 0%)'
     } else if (overlay.labelPosition === 'center') {
-      el.style.left = '0px'
-      el.style.top = '0px'
+      el.style.top = px(cy)
       el.style.transform = 'translate(-50%, -50%)'
     } else {
-      el.style.left = '0px'
-      el.style.top = `${-(hhRot + SHAPE_LABEL_PAD)}px`
+      el.style.top = px(ext.top - SHAPE_LABEL_PAD)
       el.style.transform = 'translate(-50%, -100%)'
     }
   }
 
   if (overlay.badgeEl) {
     const el = overlay.badgeEl
-    let right = -(hwRot + SHAPE_LABEL_PAD)
+    let right = ext.left - SHAPE_LABEL_PAD
     // A label above a narrow shape (a bracket's spine, a short stroke) is
     // wider than it and would run under the badge: keep the badge left of it.
     if (overlay.labelEl && overlay.labelPosition === 'above') {
-      right = Math.min(right, -(overlay.labelEl.offsetWidth / 2 + SHAPE_LABEL_PAD))
+      right = Math.min(right, cx - overlay.labelEl.offsetWidth / 2 - SHAPE_LABEL_PAD)
     }
-    el.style.left = `${right}px`
-    el.style.top = `${-(hhRot + SHAPE_LABEL_PAD)}px`
+    el.style.left = px(right)
+    el.style.top = px(ext.top - SHAPE_LABEL_PAD)
     el.style.transform = 'translate(-100%, -100%)'
   }
 }

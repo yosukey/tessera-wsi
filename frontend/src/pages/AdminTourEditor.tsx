@@ -441,10 +441,13 @@ export default function AdminTourEditor() {
   }
   // The open step deleted elsewhere (a reload no longer lists it): close the
   // editor, which has nothing left to save to, rather than leave it half-open.
+  // Said on a line of its own, which the message of whatever caused the
+  // reload doesn't replace; it goes when a step is opened again.
+  const [editingStepGone, setEditingStepGone] = useState(false)
   useEffect(() => {
     if (editingStepId === null || editingStep) return
     resetEditorState()
-    setMsg(t('adminTour.editingStepGone'))
+    setEditingStepGone(true)
   }, [editingStepId, editingStep])
 
   // Stored (reference-unit) FOV -> the physical-µm strings the editor's FOV
@@ -659,6 +662,7 @@ export default function AdminTourEditor() {
   // conflict, with the server's copy. Disarms every canvas drawing mode.
   function openEditor(step: Step) {
     viewer.resetLastAppliedView()
+    setEditingStepGone(false)
     setEditingStepId(step.id)
     const initial: EditState = {
       label: step.label || '',
@@ -1314,6 +1318,7 @@ export default function AdminTourEditor() {
           {selected && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.85 }}>{t('adminTour.selectedStep', { order: selected.order, label: selected.label || t('adminTour.untitledItem') })}</div>}
           {viewer.pendingPin && <div style={{ fontSize: 12, marginTop: 6 }}>{t('adminTour.pinSelected', { x: viewer.pendingPin.x.toFixed(0), y: viewer.pendingPin.y.toFixed(0) })}</div>}
           {msg && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>{msg}</div>}
+          {editingStepGone && <div role="status" style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>{t('adminTour.editingStepGone')}</div>}
           <div style={{ fontSize: 12, marginTop: 8, opacity: 0.7 }}>
             {t('adminTour.tip')}
           </div>

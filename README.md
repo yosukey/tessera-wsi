@@ -13,7 +13,7 @@
 Educational WSI (Whole Slide Image) viewer system with:
 - **Single-file WSI formats**: SVS / NDPI / TIFF / SCN / BIF via OpenSlide, pyramidal **OME-TIFF** (brightfield RGB or grayscale) via a built-in tifffile reader, and `.szi` pre-built DZI archives. Multi-file formats (MRXS, VMS/VMU) are not supported — convert them to a single-file format such as OME-TIFF first
 - **On-demand Deep Zoom tiles** served from WSI (no pre-generated tile forests)
-- **Step-by-step tours** (fixed field-of-view, annotated with pins and rectangle / circle / freehand shapes) with rich **Markdown** descriptions and uploaded images ([syntax](./docs/tour-markdown.md))
+- **Step-by-step tours** (fixed field-of-view, annotated with pins and rectangle / circle / freehand / line / bracket shapes, which can be grouped) with rich **Markdown** descriptions and uploaded images ([syntax](./docs/tour-markdown.md))
 - **Live sync** sessions (presenter / follower fan-out over WebSockets): a staff member presents a slide and every follower's viewer mirrors the view; followers join by link / QR code or from a banner on the index page
 - **Index page** with search, metadata filters, All / Slides / Tours views, and tile or list layout
 - **Per-slide image credit** — rights holder, license (Creative Commons and others, linked to the license text) and source link, shown in the viewer and tour viewer whenever set

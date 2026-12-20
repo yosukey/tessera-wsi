@@ -264,6 +264,19 @@ describe('TourAnnotationList groups', () => {
     expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')
   })
 
+  it('gives every member the colour shown, once it is typed', () => {
+    // The box shows the first member's colour, which the other lacks.
+    const mixed = { ...grouped, shapes_l0: [shape('s1', 0, { label: 'Margin', group_id: 'g1', stroke_color: '#123456' })] }
+    render(<Harness initial={mixed} initialOpen="group:g1" />)
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0] as HTMLInputElement
+    expect(box.value).toBe('#ef4444')
+    // Typed over: cleared, then the same colour again.
+    fireEvent.change(box, { target: { value: '' } })
+    fireEvent.change(box, { target: { value: '#ef4444' } })
+    fireEvent.blur(box)
+    expect(screen.getByTestId('colors').textContent).toBe('red #ef4444 #ef4444')
+  })
+
   it('arms "draw into this group" and shows it until done', () => {
     render(<Harness initial={grouped} initialOpen="group:g1" />)
     const drawInto = screen.getByRole('button', { name: /Draw into this group/ })

@@ -154,4 +154,25 @@ describe('shape badge placement', () => {
     // A label below is out of its way.
     expect(sized(20, 300, 80, 'below')).toBe('-14px')
   })
+
+  // A "/" line across a 100×100 box, on a view turned 45°: level on screen.
+  function turned(kind: 'line' | 'rect') {
+    const overlay = createShapeOverlay(normalizeShape({
+      id: 's', kind, x: 0, y: 0, w: 100, h: 100, label: 'Invasion', label_position: 'above',
+      points: kind === 'line' ? [{ x: 0, y: 100 }, { x: 100, y: 0 }] : [],
+    }), '#1')
+    Object.defineProperty(overlay.root, 'offsetWidth', { value: 100 })
+    Object.defineProperty(overlay.root, 'offsetHeight', { value: 100 })
+    Object.defineProperty(overlay.labelEl!, 'offsetWidth', { value: 40 })
+    applyShapeLabelTransforms(overlay, 45)
+    const { left, top } = overlay.badgeEl!.style
+    return { badge: [left, top], label: [overlay.labelEl!.style.left, overlay.labelEl!.style.top] }
+  }
+
+  it('keeps a turned line\'s label and badge at the line, not its turned box', () => {
+    // The line runs from -70.71 to 70.71 px across the screen, at the centre's height.
+    expect(turned('line')).toEqual({ badge: ['-74.71px', '-4px'], label: ['0px', '-4px'] })
+    // A rectangle fills its box: it goes by the turned box, as before.
+    expect(turned('rect')).toEqual({ badge: ['-74.71px', '-74.71px'], label: ['0px', '-74.71px'] })
+  })
 })
