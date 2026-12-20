@@ -90,6 +90,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional
 
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DBAPIError
 
 from .. import app_meta
 
@@ -208,6 +209,23 @@ def _assert_no_fk_violations(conn: Connection, m: Migration, before: Counter) ->
         )
 
 
+def _violations_before(conn: Connection, m: Migration) -> Counter:
+    """The violations the database holds as the step begins. A key the check
+    cannot read (one naming a parent column with no unique key: SQLite
+    answers "foreign key mismatch") leaves none recorded, so the check after
+    the step applies in full: a step written to repair that key can run, and
+    one that leaves it unreadable is refused as before."""
+    try:
+        return _fk_violations(conn)
+    except DBAPIError as exc:
+        _logger.warning(
+            "schema migration %d: could not check foreign keys before the "
+            "step (%s); every violation after it counts as the step's",
+            m.version, exc.orig,
+        )
+        return Counter()
+
+
 def _run_step(engine: Engine, m: Migration) -> None:
     """Apply one migration and its ``schema_version`` stamp atomically.
 
@@ -255,7 +273,7 @@ def _run_step(engine: Engine, m: Migration) -> None:
                 # commit/rollback then covers every statement of the step,
                 # DDL included.
                 conn.exec_driver_sql("BEGIN IMMEDIATE")
-                before = _fk_violations(conn)
+                before = _violations_before(conn, m)
                 if before:
                     _logger.warning(
                         "schema migration %d: the database already holds %d "

@@ -275,9 +275,8 @@ def test_public_get_tour_with_missing_parent_slide_is_not_500(
         r2 = client.get(f"/api/tours/{public_id}")
         assert r2.status_code == 404, r2.text
     finally:
-        # The test DB is shared by the whole run: a dangling reference left
-        # here fails every later test that checks foreign keys (the startup
-        # lifespan runs that check, for one).
+        # The test DB is shared by the whole run: take the orphan away again,
+        # so no later test inherits a dangling reference it did not make.
         with engine.begin() as conn:
             conn.exec_driver_sql("DELETE FROM tours WHERE id = ?", (tour_id,))
         db_session.expire_all()
