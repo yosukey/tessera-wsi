@@ -849,13 +849,17 @@ is the cue to pick one:
 - `CURRENT_SCHEMA_VERSION` = `max(BASELINE_SCHEMA_VERSION, *migration
   versions)`, so appending a migration raises it automatically.
 
-`MIGRATIONS` holds one step, 6, which transforms nothing: it raises
+`MIGRATIONS` holds two steps, and neither transforms anything. Step 6 raises
 `schema_version` for the two-factor columns on `users` and
 `perf_runs.summary_json` (see `_fence_staff_mfa_columns`). The first public
-release therefore ships at `CURRENT_SCHEMA_VERSION` 6: every database, backup
-and slide bundle a released build writes records 6 or higher, so 6 is the
-oldest schema a public install can hold. The baseline constant stays 5 and is
-not raised to match. An empty list is
+release therefore ships at `CURRENT_SCHEMA_VERSION` 6 or above: every database,
+backup and slide bundle a released build writes records 6 or higher, so 6 is
+the oldest schema a public install can hold. Step 7 raises it for tour
+annotation groups (`step_pins.group_id`, `step_shapes.group_id`) and the
+`line` / `bracket` shape kinds (see `_fence_annotation_groups`), so a build at
+6 refuses this build's databases, backups and slide bundles instead of
+dropping their groups and refusing their lines. The baseline constant stays 5
+and is not raised to match. An empty list is
 also legitimate: the baseline alone then describes the schema. Removing a table takes a migration (the reconciler creates tables
 but never drops one the ORM stopped declaring), as does any change it cannot
 express.
@@ -1626,7 +1630,7 @@ tours the action didn't cover — on slides filtered out — stay selected.
   - Returns `{ok, id, revision, step}`: the id used, the step's new revision, the updated step.
   - One item is no group: the appended pin / shape is stored with `group_id` `""`.
 - `POST /api/admin/tours/{tour_id}/steps/{step_id}/annotations` (body: `{pins: [PinItem], shapes: [Shape]}`)
-  - The editor's **Copy to next step** for a selection or a group: every item lands, or none does. The caps and point budgets above apply to the batch as a whole (409 `adminTour.apiErr.annotationLimit` / `pointBudget` / `tourPointBudget`), an empty batch answers 422.
+  - The editor's **Copy to next step** for a selection or a group: every item lands, or none does. The caps and point budgets above apply to the step as the batch would leave it (409 `adminTour.apiErr.annotationLimit` / `pointBudget` / `tourPointBudget`). A batch that alone holds more than 1000 pins or 1000 shapes answers 422 (`AnnotationBatchIn` refuses it as the body is read), and so does an empty batch.
   - Item ids are kept unless they are empty, already used by the step, or repeated within the batch (then re-minted, as in the one-item append). Every group in the batch becomes a new group of the step (`grp-<12 hex>`), so copying a group twice gives two groups; a group with one member in the batch is appended ungrouped.
   - Returns `{ok, pins, shapes, revision, step}`: the ids used, in the order sent.
 - **Outdated editors.** An editor tab left open across an upgrade would rewrite what it doesn't know as it saves (drop group ids, draw a line as a rectangle). Create (when it carries pins or shapes), PATCH (when it carries `pins` or `shapes_l0`) and every append therefore check the `X-Tour-Editor-Format` header the editor sends (`admin_tours.TOUR_EDITOR_FORMAT`, mirrored by `TOUR_EDITOR_FORMAT` in `frontend/src/lib/api/tours.ts`; bump both when the editor would otherwise lose a new field). A lower value, or one that is not an integer (empty included), answers 409 `adminTour.apiErr.editorOutdated` and the editor asks for a reload. An editor from before the header has no text for that code and shows it as it is. A request without the header (an editor from before it, a script) is refused only once the tour holds a grouped annotation, a line or a bracket.

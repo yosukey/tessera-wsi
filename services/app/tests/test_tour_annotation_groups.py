@@ -232,6 +232,20 @@ def test_batch_over_the_shape_cap_appends_nothing(client, editor, two_steps, db_
     assert db_session.get(Step, s2).revision == revision
 
 
+def test_batch_bigger_than_a_step_is_refused_as_it_is_read(client, editor, two_steps, db_session):
+    """More items than a step may hold, in one body: 422 from the body's own
+    bounds (``AnnotationBatchIn``), before the step is looked at."""
+    tour_id, (_s1, s2) = two_steps
+    for pins, shapes in (([_pin(f"p{i}") for i in range(_MAX_STEP_PINS + 1)], []),
+                         ([], [_rect(f"r{i}") for i in range(_MAX_STEP_SHAPES + 1)])):
+        r = _batch(client, editor, tour_id, s2, pins=pins, shapes=shapes)
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"][0]["type"] == "too_long"
+    db_session.expire_all()
+    assert db_session.query(StepPin).filter_by(step_id=s2).count() == 0
+    assert db_session.query(StepShape).filter_by(step_id=s2).count() == 0
+
+
 def test_batch_over_the_step_point_budget_appends_nothing(client, editor, two_steps, db_session, monkeypatch):
     tour_id, (_s1, s2) = two_steps
     monkeypatch.setattr(admin_tours, "_MAX_STEP_FREEHAND_POINTS", 6)
