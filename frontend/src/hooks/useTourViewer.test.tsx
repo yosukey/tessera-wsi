@@ -388,6 +388,22 @@ describe('useTourViewer canvas and list linkage', () => {
     expect(onPickAnnotation).not.toHaveBeenCalled()
   })
 
+  it('does not pick under a short drawing drag, which OSD ends before its click', async () => {
+    const { v } = await mount(editing())
+    act(() => latest.setAddingShape('rect'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 92, y: 74 } })
+      v.fire('canvas-drag', { position: { x: 96, y: 78 } })
+      v.fire('canvas-drag-end', { position: { x: 96, y: 78 } })
+      v.fire('canvas-click', { position: { x: 96, y: 78 }, quick: true })
+    })
+    expect(latest.addingShape).toBeNull()
+    expect(onPickAnnotation).not.toHaveBeenCalled()
+    // Out of the drawing mode, the same click picks.
+    act(() => click(v, 96, 78))
+    expect(onPickAnnotation).toHaveBeenCalledWith('pin:p1', false)
+  })
+
   it('makes a hovered row\'s annotation glow, and only while hovered', async () => {
     const args = editing()
     const { v, rerender } = await mount(args)

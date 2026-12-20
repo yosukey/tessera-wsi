@@ -2,7 +2,7 @@ import type { PinItem, Shape, ShapePoint } from './api'
 import { annotationKey } from './tourAnnotationList'
 import { orderAnnotations } from './tourLayers'
 import { normalizePinShape, normalizeRotationDeg } from './tourPins'
-import { normalizeShapeKind } from './tourShapes'
+import { freehandDrawnPoints, normalizeShapeKind } from './tourShapes'
 
 // Which annotation a click on the editor's canvas lands on.
 //
@@ -102,7 +102,10 @@ function shapeOutline(sh: Shape, toScreen: (p: ShapePoint) => ScreenPoint): { pt
   }
   const points = Array.isArray(sh.points) ? sh.points : []
   // A filled freehand is a closed area; a stroke, line or bracket is not.
-  return { pts: points.map(toScreen), closed: kind === 'freehand' && sh.fill_enabled }
+  const closed = kind === 'freehand' && sh.fill_enabled
+  // A smoothed stroke is drawn off its stored points: follow the drawn line.
+  const drawn = kind === 'freehand' ? freehandDrawnPoints(points, closed, sh.smoothing) : points
+  return { pts: drawn.map(toScreen), closed }
 }
 
 // The annotationKey of the annotation under `click`, or null.

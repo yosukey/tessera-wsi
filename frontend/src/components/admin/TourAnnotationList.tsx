@@ -85,6 +85,10 @@ export interface AnnotationListProps {
   // The row under the pointer (a row key, or a group member's key), or null
   // once it leaves: the canvas makes that annotation glow.
   onHoverKey?: (key: string | null) => void
+  // Bumped each time the editor asks for the open row again (an annotation
+  // picked on the canvas), so it is brought into view, and its section
+  // unfolded, even when it was open already.
+  revealNonce?: number
 }
 
 // Accept CSS hex literals in 3/4/6/8 digit forms; the 4/8 digit forms
@@ -169,6 +173,7 @@ export default function TourAnnotationList({
   pixelSize,
   lengthEstimated,
   onHoverKey,
+  revealNonce = 0,
 }: AnnotationListProps) {
   const { t } = useI18n()
   const listRef = React.useRef<HTMLUListElement>(null)
@@ -185,7 +190,7 @@ export default function TourAnnotationList({
     const el = Array.from(listRef.current.querySelectorAll<HTMLElement>('[data-annotation-key]'))
       .find((li) => li.dataset.annotationKey === openKey)
     el?.scrollIntoView?.({ block: 'nearest' })
-  }, [openKey])
+  }, [openKey, revealNonce])
   const pins = editState.pins
   const shapes = editState.shapes_l0 || []
   const rows = annotationRows(pins, shapes)
@@ -904,12 +909,11 @@ export function ColorControls({
   onChange: (next: string) => void
   children?: React.ReactNode
 }) {
+  const shownHex = Object.prototype.hasOwnProperty.call(PIN_COLORS, color)
+    ? PIN_COLORS[color as keyof typeof PIN_COLORS]
+    : color || ''
   const [hexDraft, setHexDraft] = React.useState<string>('')
-  React.useEffect(() => {
-    setHexDraft(Object.prototype.hasOwnProperty.call(PIN_COLORS, color)
-      ? PIN_COLORS[color as keyof typeof PIN_COLORS]
-      : color || '')
-  }, [color])
+  React.useEffect(() => { setHexDraft(shownHex) }, [shownHex])
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -957,7 +961,10 @@ export function ColorControls({
         aria-label={pickerLabel}
         onChange={(e) => setHexDraft(e.target.value)}
         onBlur={() => {
-          if (isHexColor(hexDraft)) onChange(hexDraft.trim())
+          // Only a colour typed here: passing through the box must not turn a
+          // named colour into its hex, nor give a group's members one colour.
+          const next = hexDraft.trim()
+          if (isHexColor(next) && next.toLowerCase() !== shownHex.toLowerCase()) onChange(next)
         }}
         style={{ width: 96, fontSize: 12, fontFamily: 'monospace' }}
       />

@@ -1488,6 +1488,7 @@ const ja: Translation = {
     'adminTour.conflictReload': '再読み込み（自分の変更を破棄）',
     'adminTour.conflictOverwrite': '自分の変更で上書き',
     'adminTour.stepReloaded': 'このステップの最新の内容を読み込みました。',
+    'adminTour.editingStepGone': '編集中のステップが別の画面で削除されたため、編集を閉じました。',
     'adminTour.shapeTooManyPoints': ({ index, count, max }) => `図形 #${index} の点が多すぎます（${count}点、上限は${max}点）。削除して描き直してください。`,
     'adminTour.saving': '保存中…',
     'adminTour.labelRequired': 'ラベルは必須です。',

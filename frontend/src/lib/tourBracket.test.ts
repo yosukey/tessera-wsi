@@ -49,6 +49,17 @@ describe('snapTo45', () => {
     expect(Math.hypot(diag.x, diag.y)).toBeCloseTo(Math.hypot(90, 100), 6)
     expect(snapTo45({ x: 5, y: 5 }, { x: 5, y: 5 })).toEqual({ x: 5, y: 5 })
   })
+
+  it('snaps to 45° on screen when the viewer is turned', () => {
+    // Turned 30° clockwise, a slide direction of -30° shows level on screen.
+    const deg = (p: { x: number; y: number }) => (Math.atan2(p.y, p.x) * 180) / Math.PI
+    const near = { x: 100 * Math.cos(-0.45), y: 100 * Math.sin(-0.45) } // about -26°
+    const out = snapTo45({ x: 0, y: 0 }, near, 30)
+    expect(deg(out)).toBeCloseTo(-30, 6)
+    expect(Math.hypot(out.x, out.y)).toBeCloseTo(100, 6)
+    // At 90° the slide's axes still line up with the screen's.
+    expect(snapTo45({ x: 0, y: 0 }, { x: 100, y: 8 }, 90)).toEqual({ x: Math.round(Math.hypot(100, 8) * 1e9) / 1e9, y: 0 })
+  })
 })
 
 describe('stored brackets', () => {

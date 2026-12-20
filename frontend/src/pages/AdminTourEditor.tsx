@@ -76,6 +76,11 @@ import {
   stepPins,
 } from '../lib/tourEditHelpers'
 
+// Ctrl+S, or ⌘+S on a Mac.
+function isSaveShortcut(e: KeyboardEvent): boolean {
+  return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's'
+}
+
 export default function AdminTourEditor() {
   const { t } = useI18n()
   const { tourId } = useParams()
@@ -107,6 +112,8 @@ export default function AdminTourEditor() {
   // whose details are open. Both reset whenever the editor opens or closes.
   const [selectedAnnotationKeys, setSelectedAnnotationKeys] = useState<string[]>([])
   const [openAnnotationKey, setOpenAnnotationKey] = useState<string | null>(null)
+  // Counts canvas picks, so picking the open row again still shows it.
+  const [annotationReveal, setAnnotationReveal] = useState(0)
   // The list row under the pointer, which glows on the canvas.
   const [hoverAnnotationKey, setHoverAnnotationKey] = useState<string | null>(null)
   // The group a newly placed annotation joins ("Draw into this group"), or
@@ -272,6 +279,7 @@ export default function AdminTourEditor() {
       const groupOpen = prev === row.key || row.members.some((m) => m.key === prev)
       return groupOpen ? key : row.key
     })
+    setAnnotationReveal((n) => n + 1)
   }
   // "Draw into this group" ends with the group (ungrouped, deleted, reloaded).
   useEffect(() => {
@@ -431,6 +439,13 @@ export default function AdminTourEditor() {
     setOpenAnnotationKey(null)
     setHoverAnnotationKey(null)
   }
+  // The open step deleted elsewhere (a reload no longer lists it): close the
+  // editor, which has nothing left to save to, rather than leave it half-open.
+  useEffect(() => {
+    if (editingStepId === null || editingStep) return
+    resetEditorState()
+    setMsg(t('adminTour.editingStepGone'))
+  }, [editingStepId, editingStep])
 
   // Stored (reference-unit) FOV -> the physical-µm strings the editor's FOV
   // fields hold (see lib/tourStepView). Square-pixel slides convert by
@@ -729,11 +744,13 @@ export default function AdminTourEditor() {
     // way — name it (by its card number) rather than surface a bare 422.
     const overCap = findOverCapShape(editState.shapes_l0)
     if (overCap >= 0) {
-      const number = annotationNumbers(editState.pins, editState.shapes_l0)
-        .get(annotationKey('shape', editState.shapes_l0[overCap].id))
+      // A member is named by its number in its group ("#2-1").
+      const shape = editState.shapes_l0[overCap]
+      const number = annotationNumbers(editState.pins, editState.shapes_l0, shape.group_id || null)
+        .get(annotationKey('shape', shape.id))
       setMsg(t('adminTour.shapeTooManyPoints', {
         index: number ?? overCap + 1,
-        count: editState.shapes_l0[overCap].points.length,
+        count: shape.points.length,
         max: MAX_FREEHAND_POINTS,
       }))
       return
@@ -852,16 +869,26 @@ export default function AdminTourEditor() {
   useEffect(() => {
     if (!editorOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return
+      if (!isSaveShortcut(e)) return
       // A step is open: never the browser's "Save page as…".
       e.preventDefault()
-      // The metadata dialog sits over the step; its changes are its own.
-      if (metadataOpen) return
+      // The metadata dialog sits over the step; its changes are its own. A
+      // held key saves once.
+      if (metadataOpen || e.repeat) return
       saveOpenStepRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [editorOpen, metadataOpen])
+  // A save closes the step, and with it the listener above: a key still held
+  // would then repeat into the browser's "Save page as…". Swallow repeats.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat && isSaveShortcut(e)) e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   function nextStepAfter(stepId: number | null): Step | null {
     if (stepId == null) return null
@@ -1359,6 +1386,7 @@ export default function AdminTourEditor() {
                   onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
                   drawIntoGroup={drawIntoGroupId}
                   onHoverKey={setHoverAnnotationKey}
+                  revealNonce={annotationReveal}
                   setDrawIntoGroup={setDrawIntoGroupId}
                   pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
                   lengthEstimated={!!slide && !slidePixelSize(slide)}

@@ -446,9 +446,8 @@ export function applyShapeLabelTransforms(
 
 function pointsToSvgPath(points: ShapePoint[], closed: boolean, smooth: boolean): string {
   if (!points.length) return ''
-  // Straight polyline: explicit opt-out, or too few points to smooth.
-  if (!smooth || points.length < 3) return straightPath(points, closed)
-  return smoothSvgPath(points, closed)
+  const drawn = freehandDrawnPoints(points, closed, smooth)
+  return drawn === points ? straightPath(points, closed) : catmullRomPath(drawn, closed)
 }
 
 function straightPath(points: ShapePoint[], closed: boolean): string {
@@ -480,19 +479,23 @@ const MAX_SMOOTH_POINTS = 2000 // cap resample density so huge strokes stay chea
 // than this, so their staircase removal is unaffected.
 const MIN_SMOOTH_POINTS = 64
 
-function smoothSvgPath(points: ShapePoint[], closed: boolean): string {
+// The vertices a freehand stroke is drawn through: the stored points
+// themselves for a straight polyline (smoothing off, or too few points to
+// smooth), else the low-passed samples the spline threads. Picking on the
+// canvas follows the same line.
+export function freehandDrawnPoints(points: ShapePoint[], closed: boolean, smooth: boolean): ShapePoint[] {
+  if (!smooth || points.length < 3) return points
   // Estimate the draw-time quantization scale from the vertex spacing. It is
   // ~1 draw-screen-pixel, so it auto-scales the smoothing: strokes drawn at low
   // zoom (large spacing, bad staircase) get strong smoothing, strokes drawn at
   // high zoom (dense points, already clean) get light smoothing.
   const spacing = estimateSpacing(points)
-  if (spacing <= 0) return straightPath(points, closed) // all-coincident/degenerate
+  if (spacing <= 0) return points // all-coincident/degenerate
   // Uniform arc-length resampling makes the low-pass isotropic along the curve
   // regardless of how unevenly the pointer sampling landed.
   const uniform = resampleUniform(points, spacing, closed)
-  if (uniform.length < 3) return straightPath(points, closed)
-  const smoothed = lowPass(uniform, SMOOTH_RADIUS, SMOOTH_PASSES, closed)
-  return catmullRomPath(smoothed, closed)
+  if (uniform.length < 3) return points
+  return lowPass(uniform, SMOOTH_RADIUS, SMOOTH_PASSES, closed)
 }
 
 // Median of the non-zero vertex gaps (robust to duplicate/coincident points).

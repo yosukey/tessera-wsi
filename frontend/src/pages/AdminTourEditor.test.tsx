@@ -144,6 +144,24 @@ describe('AdminTourEditor step add / duplicate and the tour revision', () => {
     expect(api.adminReorderSteps).toHaveBeenCalledWith(7, [2, 1], 5)
   })
 
+  it('closes the editor when a reload finds its step deleted elsewhere', async () => {
+    api.adminGetTour
+      .mockResolvedValueOnce(detail(5, [step(1, 1), step(2, 2)]))
+      .mockResolvedValue(detail(7, [step(2, 1), step(3, 2)]))
+    api.adminAddStep.mockResolvedValue({ id: 3, revision: 6 })
+    mount()
+    await screen.findByText('2. Step 2')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    expect(screen.getByRole('textbox', { name: 'Label' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Duplicate' })[0])
+    await screen.findByText('2. Step 3')
+    expect(screen.queryByRole('textbox', { name: 'Label' })).toBeNull()
+    // Nothing is left open: Ctrl+S is the browser's again, and the steps are
+    // shown in full (the open one's neighbours fold to one line).
+    expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(true)
+    expect(screen.getAllByText(/^center=/)).toHaveLength(2)
+  })
+
   it('expects the reloaded revision once the reload has brought the new step in', async () => {
     api.adminGetTour
       .mockResolvedValueOnce(detail(5, [step(1, 1), step(2, 2)]))
@@ -239,8 +257,15 @@ describe('AdminTourEditor save bar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
     expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(false)
+    // Held down, the key saves once.
+    expect(fireEvent.keyDown(window, { key: 's', metaKey: true, repeat: true })).toBe(false)
     await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
     expect(api.adminUpdateStep.mock.calls[0][2]).toMatchObject({ label: 'Renamed' })
+    // The save closes the step; the key, still held, does not reach the browser.
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Label' })).toBeNull())
+    expect(fireEvent.keyDown(window, { key: 's', metaKey: true, repeat: true })).toBe(false)
+    expect(fireEvent.keyDown(window, { key: 's', metaKey: true })).toBe(true)
+    expect(api.adminUpdateStep).toHaveBeenCalledTimes(1)
   })
 
   it('brings a blank label into view when Save is pressed', async () => {
@@ -343,6 +368,33 @@ describe('AdminTourEditor annotations picked on the canvas', () => {
     await openStep()
     pick('pin:p1')
     expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+  })
+
+  it('shows the open row again when its annotation is clicked again', async () => {
+    // The rows brought into view (the editor also scrolls to the step's card).
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      if ((this as HTMLElement).dataset.annotationKey) scrolled.push(this)
+    }
+    try {
+      await openStep()
+      pick('pin:p1')
+      expect(scrolled).toHaveLength(1)
+      // Folded away, then clicked on the canvas again: unfolded and shown.
+      fireEvent.click(screen.getByRole('button', { name: /^Annotations/, expanded: true }))
+      expect(screen.queryByDisplayValue('Tumour')).toBeNull()
+      pick('pin:p1')
+      expect(screen.getByDisplayValue('Tumour')).toBeTruthy()
+      expect(scrolled).toHaveLength(2)
+      // Still open, scrolled away: brought back into view.
+      pick('pin:p1')
+      expect(scrolled).toHaveLength(3)
+      expect((scrolled[2] as HTMLElement).dataset.annotationKey).toBe('pin:p1')
+    } finally {
+      Element.prototype.scrollIntoView = original
+      localStorage.clear()
+    }
   })
 
   it('opens a group first, then the member clicked again', async () => {

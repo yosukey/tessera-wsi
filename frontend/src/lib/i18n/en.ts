@@ -1493,6 +1493,7 @@ const en = {
     'adminTour.conflictReload': 'Reload (discard my changes)',
     'adminTour.conflictOverwrite': 'Overwrite with mine',
     'adminTour.stepReloaded': 'Loaded the latest version of this step.',
+    'adminTour.editingStepGone': 'The step you were editing was deleted elsewhere, so its editor was closed.',
     'adminTour.shapeTooManyPoints': ({ index, count, max }) => `Shape #${index} has too many points (${count}; the limit is ${max}). Delete it and draw it again.`,
     'adminTour.saving': 'Saving…',
     'adminTour.labelRequired': 'A label is required.',

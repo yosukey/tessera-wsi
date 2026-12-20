@@ -160,4 +160,14 @@ describe('addToGroup', () => {
     expect(stack(out)).toEqual(['shape:s1', 'shape:s2', 'shape:s3', 'pin:p1', 'pin:p2'])
     expect(out.pins[1].group_id).toBe('')
   })
+
+  it('keeps a group whole when a new shape ties with its member', () => {
+    // Dense z, as after a repack: s1, [s2 p1] (group g). A new shape gets
+    // nextShapeZ = 1, the z of s2, and would sort between s2 and p1.
+    const ps = [pin('p1', 2, { group_id: 'g' })]
+    const ss = [shape('s1', 0), shape('s2', 1, { group_id: 'g' })]
+    const out = addToGroup(ps, ss, { kind: 'shape', item: shape('s3', 1) }, '')
+    expect(stack(out)).toEqual(['shape:s1', 'shape:s3', 'shape:s2', 'pin:p1'])
+    expect(out.shapes_l0.find((s) => s.id === 's3')!.group_id).toBe('')
+  })
 })

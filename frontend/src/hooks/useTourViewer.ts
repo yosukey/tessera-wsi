@@ -63,9 +63,12 @@ interface Args {
 const GROUP_OUTLINE = '2px dotted #4f46e5'
 
 // A line's two ends, or a bracket's four corners, for a drag from `start` to
-// `cur`; Shift (`snap`) holds the drag to 45° steps.
-function straightPoints(kind: 'line' | 'bracket', start: ShapePoint, cur: ShapePoint, snap: boolean): ShapePoint[] {
-  const end = snap ? snapTo45(start, cur) : { x: cur.x, y: cur.y }
+// `cur`; Shift (`snap`) holds the drag to 45° steps on screen, the viewer
+// being turned by `rotationDeg`.
+function straightPoints(
+  kind: 'line' | 'bracket', start: ShapePoint, cur: ShapePoint, snap: boolean, rotationDeg: number,
+): ShapePoint[] {
+  const end = snap ? snapTo45(start, cur, rotationDeg) : { x: cur.x, y: cur.y }
   return kind === 'line' ? [{ x: start.x, y: start.y }, end] : bracketPoints(start, end)
 }
 
@@ -296,7 +299,8 @@ export function useTourViewer({
       const cur = dragCurRef.current
       if (!cur) return
       if (isStraightKind(kind)) {
-        setDraftShape(buildDraftFromPoints(straightPoints(kind, start, cur, dragSnapRef.current), kind))
+        const rotation = osdRef.current?.viewport.getRotation() || 0
+        setDraftShape(buildDraftFromPoints(straightPoints(kind, start, cur, dragSnapRef.current, rotation), kind))
         return
       }
       const box = boxFromDrag(kind, start, cur)
@@ -590,9 +594,14 @@ export function useTourViewer({
       // release leaves pin mode armed, so the click that follows places it.
       let pressPos: { x: number; y: number } | null = null
       let gestureMoved = false
+      // Whether the press began a drawing drag. OSD raises canvas-drag-end,
+      // which leaves the drawing mode, before the canvas-click of a short
+      // drag: that click must not also pick what lies under it.
+      let pressDrew = false
       v.addHandler('canvas-press', (ev: any) => {
         pressPos = { x: ev.position.x, y: ev.position.y }
         gestureMoved = false
+        pressDrew = !!addingShapeRef.current
       })
       v.addHandler('canvas-drag', (ev: any) => {
         if (gestureMoved) return
@@ -621,9 +630,11 @@ export function useTourViewer({
           // step picks it (the list opens its row); elsewhere it does nothing.
           const state = editStateRef.current
           const pick = onPickAnnotationRef.current
-          if (addingShapeRef.current || !pick || !state || !pickableRef.current) return
+          if (addingShapeRef.current || pressDrew || !pick || !state || !pickableRef.current) return
+          // Where the annotations are drawn now (mid-animation too), as OSD
+          // places overlays: the current viewport, not the target one.
           const toScreen = (p: ShapePoint) =>
-            v.viewport.pixelFromPoint(v.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y)))
+            v.viewport.pixelFromPoint(v.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y)), true)
           const key = hitTestAnnotations(state.pins, state.shapes_l0, ev.position, toScreen)
           if (!key) return
           pick(key, additiveClick(ev))
@@ -725,7 +736,8 @@ export function useTourViewer({
         } else if (isStraightKind(kind)) {
           const viewportPoint = v.viewport.pointFromPixel(ev.position)
           const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
-          const pts = straightPoints(kind, start, imgPoint, shiftHeld(ev) || dragSnapRef.current)
+          const snap = shiftHeld(ev) || dragSnapRef.current
+          const pts = straightPoints(kind, start, imgPoint, snap, v.viewport.getRotation() || 0)
           // A tap, or a drag too short to see, is a cancel (as for a box).
           const spine = kind === 'line' ? [pts[0], pts[1]] : [pts[1], pts[2]]
           if (Math.hypot(spine[1].x - spine[0].x, spine[1].y - spine[0].y) <= 1) return

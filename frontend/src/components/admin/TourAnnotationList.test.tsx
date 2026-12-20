@@ -61,6 +61,9 @@ function Harness({
       </span>
       <span data-testid="drawInto">{drawIntoGroup ?? ''}</span>
       <span data-testid="points">{JSON.stringify(editState.shapes_l0.map((sh) => sh.points))}</span>
+      <span data-testid="colors">
+        {[...editState.pins.map((p) => p.color), ...editState.shapes_l0.map((sh) => sh.stroke_color)].join(' ')}
+      </span>
     </I18nProvider>
   )
 }
@@ -245,6 +248,20 @@ describe('TourAnnotationList groups', () => {
     // The members now show their own colour controls one by one.
     fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Margin'))!)
     expect(screen.getByRole('button', { name: 'Green' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('leaves the colours alone when the hex box is only passed through', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    // Members in red and blue; the box shows the first one's hex.
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+    const box = screen.getAllByRole('textbox', { name: 'Pick a custom color for all members' })[0]
+    fireEvent.focus(box)
+    fireEvent.blur(box)
+    expect(screen.getByTestId('colors').textContent).toBe('red red blue')
+    // A colour typed there is given to every member.
+    fireEvent.change(box, { target: { value: '#123456' } })
+    fireEvent.blur(box)
+    expect(screen.getByTestId('colors').textContent).toBe('red #123456 #123456')
   })
 
   it('arms "draw into this group" and shows it until done', () => {

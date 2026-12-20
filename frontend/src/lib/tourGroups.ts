@@ -145,7 +145,9 @@ export function addToGroup(
   const group_id = at < 0 ? '' : groupId
   const nextPins = added.kind === 'pin' ? [...pins, { ...added.item, group_id }] : pins
   const nextShapes = added.kind === 'shape' ? [...shapes, { ...added.item, group_id }] : shapes
-  if (at < 0) return { pins: nextPins, shapes_l0: nextShapes }
+  // Ungrouped, it goes where its own z puts it. That z can tie with a member
+  // and land inside a group that spans the shape/pin boundary, so gather.
+  if (at < 0) return normalizeGroups(nextPins, nextShapes)
   const entry: OrderedAnnotation = added.kind === 'pin'
     ? { kind: 'pin', item: nextPins[nextPins.length - 1], index: nextPins.length - 1 }
     : { kind: 'shape', item: nextShapes[nextShapes.length - 1], index: nextShapes.length - 1 }

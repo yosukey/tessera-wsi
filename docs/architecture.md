@@ -882,7 +882,7 @@ need more each have a location of their own in `wsi-locations.conf`:
 |---|---|---|---|
 | `= /api/admin/slides/upload`, `~ ^/api/admin/slides/[0-9]+/wsi$` | `8193m` (8 GiB + 1 MiB of multipart framing) — rewritten by `install.sh` to fit `WSI_MAX_UPLOAD_BYTES` | 600 s (body, send, proxy) | `proxy_request_buffering off` |
 | `= /api/admin/restore`, `= /api/admin/slides/import` | none (`0`); the app authenticates the request before reading the body and enforces `BACKUP_MAX_UPLOAD_BYTES` | 600 s (body, send, proxy) | `proxy_request_buffering off` |
-| `~ ^/api/admin/tours/[0-9]+/steps(/[0-9]+)?$` (step create / save) | `4m` | 120 s body | — |
+| `~ ^/api/admin/tours/[0-9]+/steps(/[0-9]+(/annotations)?)?$` (step create / save, batch annotation append) | `4m` | 120 s body | — |
 | Tour asset upload | `3m` — rewritten by `install.sh` to fit a larger `TOUR_ASSET_MAX_BYTES` | 120 s body | — |
 | Logo, header-background and seasonal-background image uploads | `3m` | 120 s body | — |
 | The slide, export-bundle and backup `…/download` routes | — | 600 s (send, proxy read) | `proxy_buffering off` (streamed, not spooled to disk) |

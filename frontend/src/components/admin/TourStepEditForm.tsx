@@ -117,6 +117,7 @@ export default function TourStepEditForm({
   pixelSize,
   lengthEstimated,
   onHoverKey,
+  revealNonce = 0,
   onApplyCurrentView,
   labelInputRef,
   fovEstimated,
@@ -247,7 +248,7 @@ export default function TourStepEditForm({
       <FoldableSection
         panel="annotations"
         title={`${t('adminTour.section.annotations')} (${annotationCount})`}
-        reveal={openKey || selectedKeys.length > 0 ? `${openKey ?? ''}|${selectedKeys.join(',')}` : ''}
+        reveal={openKey || selectedKeys.length > 0 ? `${openKey ?? ''}|${selectedKeys.join(',')}|${revealNonce}` : ''}
       >
         <TourAnnotationList
           editState={editState}
@@ -270,6 +271,7 @@ export default function TourStepEditForm({
           pixelSize={pixelSize}
           lengthEstimated={lengthEstimated}
           onHoverKey={onHoverKey}
+          revealNonce={revealNonce}
         />
       </FoldableSection>
 

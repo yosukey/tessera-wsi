@@ -26,13 +26,16 @@ function length(a: ShapePoint, b: ShapePoint): number {
   return Math.hypot(b.x - a.x, b.y - a.y)
 }
 
-// `end` moved onto the nearest multiple of 45° around `start` (Shift while
-// drawing), keeping the drag's length.
-export function snapTo45(start: ShapePoint, end: ShapePoint): ShapePoint {
+// `end` moved onto the nearest multiple of 45° on screen around `start`
+// (Shift while drawing), keeping the drag's length.
+export function snapTo45(start: ShapePoint, end: ShapePoint, rotationDeg: number = 0): ShapePoint {
   const len = length(start, end)
   if (len === 0) return { ...end }
   const step = Math.PI / 4
-  const angle = Math.round(Math.atan2(end.y - start.y, end.x - start.x) / step) * step
+  // The viewer turns the slide clockwise by rotationDeg, so a direction at
+  // angle a on the slide shows at a + rotation on screen: snap that one.
+  const turn = (rotationDeg * Math.PI) / 180
+  const angle = Math.round((Math.atan2(end.y - start.y, end.x - start.x) + turn) / step) * step - turn
   // Round away the float noise of cos/sin so an axis-aligned snap is exact.
   const clean = (v: number) => Math.round(v * 1e9) / 1e9
   return { x: clean(start.x + len * Math.cos(angle)), y: clean(start.y + len * Math.sin(angle)) }

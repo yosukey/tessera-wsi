@@ -40,6 +40,20 @@ describe('hitTestAnnotations', () => {
     expect(hitTestAnnotations([], shapes, { x: 80, y: 30 }, identity)).toBe('shape:f')
   })
 
+  it('follows a smoothed stroke where it is drawn, not its stored corners', () => {
+    // Smoothing rounds the V's tip to about (100, 90), some 8 px off the
+    // stored polyline: a click on the drawn tip finds the stroke.
+    const v = [shape('v', 0, {
+      kind: 'freehand', x: 0, y: 0, w: 200, h: 100,
+      points: [{ x: 0, y: 0 }, { x: 100, y: 100 }, { x: 200, y: 0 }],
+    })]
+    expect(hitTestAnnotations([], v, { x: 100, y: 89 }, identity)).toBe('shape:v')
+    // Drawn straight, the stroke runs through its points.
+    v[0].smoothing = false
+    expect(hitTestAnnotations([], v, { x: 100, y: 89 }, identity)).toBeNull()
+    expect(hitTestAnnotations([], v, { x: 100, y: 98 }, identity)).toBe('shape:v')
+  })
+
   it('finds lines and brackets by their segments', () => {
     const shapes = [
       shape('l', 0, { kind: 'line', points: [{ x: 0, y: 0 }, { x: 0, y: 100 }] }),
