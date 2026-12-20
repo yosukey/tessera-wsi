@@ -230,6 +230,19 @@ describe('TourAnnotationList groups', () => {
     expect(screen.getByTestId('counts').textContent).toBe('2/1')
   })
 
+  it('asks before deleting a ticked group from the toolbar, as for its members', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<Harness initial={grouped} />)
+    // One row ticked, but it stands for two annotations.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }))
+    expect(confirm).toHaveBeenCalledWith('Delete 2 annotations?')
+    expect(screen.getByTestId('counts').textContent).toBe('2/1')
+    confirm.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }))
+    expect(screen.getByTestId('counts').textContent).toBe('1/0')
+  })
+
   it('asks before deleting a whole group', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     render(<Harness initial={grouped} />)

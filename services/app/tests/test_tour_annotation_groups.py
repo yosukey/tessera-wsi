@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import pytest
 
-from wsi_app.models import StepPin, StepShape
+from wsi_app.models import Step, StepPin, StepShape
+from wsi_app.routers import admin_tours
 from wsi_app.routers.admin_tours import EDITOR_FORMAT_HEADER, TOUR_EDITOR_FORMAT
-from wsi_app.schemas import _MAX_STEP_PINS
+from wsi_app.schemas import _MAX_STEP_PINS, _MAX_STEP_SHAPES
 
 EDITOR_OUTDATED = "adminTour.apiErr.editorOutdated"
 ANNOTATION_LIMIT = "adminTour.apiErr.annotationLimit"
+POINT_BUDGET = "adminTour.apiErr.pointBudget"
+TOUR_POINT_BUDGET = "adminTour.apiErr.tourPointBudget"
 
 
 def _make_tour(client, headers, slide) -> int:
@@ -215,6 +218,54 @@ def test_batch_over_the_cap_appends_nothing(client, editor, two_steps, db_sessio
     assert db_session.query(StepPin).filter_by(step_id=s2).count() == _MAX_STEP_PINS - 1
 
 
+def test_batch_over_the_shape_cap_appends_nothing(client, editor, two_steps, db_session):
+    tour_id, (_s1, s2) = two_steps
+    db_session.add_all(StepShape(shape_id=f"s{i}", step_id=s2) for i in range(_MAX_STEP_SHAPES - 1))
+    db_session.commit()
+    revision = db_session.get(Step, s2).revision
+    r = _batch(client, editor, tour_id, s2, pins=[_pin("a")], shapes=[_rect("r1"), _rect("r2")])
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == ANNOTATION_LIMIT
+    db_session.expire_all()
+    assert db_session.query(StepPin).filter_by(step_id=s2).count() == 0
+    assert db_session.query(StepShape).filter_by(step_id=s2).count() == _MAX_STEP_SHAPES - 1
+    assert db_session.get(Step, s2).revision == revision
+
+
+def test_batch_over_the_step_point_budget_appends_nothing(client, editor, two_steps, db_session, monkeypatch):
+    tour_id, (_s1, s2) = two_steps
+    monkeypatch.setattr(admin_tours, "_MAX_STEP_FREEHAND_POINTS", 6)
+    r = client.patch(f"/api/admin/tours/{tour_id}/steps/{s2}", json={"shapes_l0": [_bracket("b1")]},
+                     headers=editor)
+    assert r.status_code == 200, r.text
+    revision = db_session.get(Step, s2).revision
+    r = _batch(client, editor, tour_id, s2, pins=[_pin("p1")], shapes=[_bracket("b2")])
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == POINT_BUDGET
+    db_session.expire_all()
+    assert [sh["id"] for sh in _step(client, editor, tour_id, s2)["shapes_l0"]] == ["b1"]
+    assert db_session.query(StepPin).filter_by(step_id=s2).count() == 0
+    assert db_session.get(Step, s2).revision == revision
+
+
+def test_batch_over_the_tour_point_budget_appends_nothing(client, editor, two_steps, db_session, monkeypatch):
+    tour_id, (s1, s2) = two_steps
+    monkeypatch.setattr(admin_tours, "_MAX_TOUR_FREEHAND_POINTS", 6)
+    r = client.patch(f"/api/admin/tours/{tour_id}/steps/{s1}", json={"shapes_l0": [_bracket("b1")]},
+                     headers=editor)
+    assert r.status_code == 200, r.text
+    revision = db_session.get(Step, s2).revision
+    # Within the step's own budget, but the tour's other step already holds
+    # four of its six points.
+    r = _batch(client, editor, tour_id, s2, pins=[_pin("p1")], shapes=[_bracket("b2")])
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == TOUR_POINT_BUDGET
+    db_session.expire_all()
+    assert _step(client, editor, tour_id, s2)["shapes_l0"] == []
+    assert db_session.query(StepPin).filter_by(step_id=s2).count() == 0
+    assert db_session.get(Step, s2).revision == revision
+
+
 def test_batch_with_nothing_to_append_is_refused(client, editor, two_steps):
     tour_id, (_s1, s2) = two_steps
     assert _batch(client, editor, tour_id, s2).status_code == 422
@@ -233,6 +284,14 @@ def test_single_append_drops_the_group(client, editor, two_steps):
     assert r.status_code == 200, r.text
     assert r.json()["step"]["shapes_l0"][0]["group_id"] == ""
     assert r.json()["step"]["shapes_l0"][0]["kind"] == "line"
+
+
+def test_single_pin_append_drops_the_group(client, editor, two_steps):
+    tour_id, (_s1, s2) = two_steps
+    r = client.post(f"/api/admin/tours/{tour_id}/steps/{s2}/pins", json=_pin("p1", group_id="g"),
+                    headers=editor)
+    assert r.status_code == 200, r.text
+    assert [p["group_id"] for p in r.json()["step"]["pins"]] == [""]
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +325,19 @@ def test_an_editor_without_the_header_works_until_the_tour_uses_groups(client, a
     assert client.patch(f"/api/admin/tours/{tour_id}/steps/{s2}", json={"shapes_l0": [_line("l1")]},
                         headers=current).status_code == 200
     r = client.patch(url, json={"shapes_l0": [_rect("r1")]}, headers=admin_headers)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == EDITOR_OUTDATED
+
+
+def test_a_group_of_pins_alone_also_turns_away_an_editor_without_the_header(
+    client, admin_headers, editor, two_steps,
+):
+    tour_id, (s1, s2) = two_steps
+    r = client.patch(f"/api/admin/tours/{tour_id}/steps/{s2}", json={
+        "pins": [_pin("p1", group_id="g"), _pin("p2", group_id="g")],
+    }, headers=editor)
+    assert r.status_code == 200, r.text
+    r = client.patch(f"/api/admin/tours/{tour_id}/steps/{s1}", json={"pins": [_pin("p3")]}, headers=admin_headers)
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == EDITOR_OUTDATED
 

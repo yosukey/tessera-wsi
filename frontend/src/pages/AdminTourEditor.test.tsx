@@ -281,6 +281,26 @@ describe('AdminTourEditor save bar', () => {
     expect(saveBar()!.textContent).toContain('Editing 1. Renamed')
   })
 
+  it('does not resend a failed save while Ctrl+S is still held', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    api.adminUpdateStep.mockRejectedValue(new Error('offline'))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    // Failed: the step stays open and the save is no longer in flight.
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false))
+    // The key, still held, repeats: nothing is sent again, nor saved by the browser.
+    expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true, repeat: true })).toBe(false)
+    await act(async () => {})
+    expect(api.adminUpdateStep).toHaveBeenCalledTimes(1)
+    // Pressed again, it tries again.
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(2))
+  })
+
   it('saves on Ctrl+S or ⌘+S while a step is open, instead of the browser\'s Save page', async () => {
     api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
     api.adminUpdateStep.mockResolvedValue({ step: { ...step(1, 1), label: 'Renamed', revision: 2 }, revision: 2 })

@@ -249,6 +249,33 @@ describe('useTourViewer shape drawing', () => {
     expect(end.y).toBeCloseTo(50 / Math.SQRT2)
   })
 
+  it('snaps a line to 45° on screen when the viewer is turned', async () => {
+    const { v } = await mount(baseArgs())
+    ;(v.viewport as unknown as { getRotation: () => number }).getRotation = () => 30
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag-end', { position: { x: 100, y: 0 }, shift: true })
+    })
+    // Level on the slide is 30° on screen: snapped to 45° there, 15° here.
+    const [, end] = onAddShape.mock.calls[0][0].points
+    expect(end.x).toBeCloseTo(100 * Math.cos(Math.PI / 12))
+    expect(end.y).toBeCloseTo(100 * Math.sin(Math.PI / 12))
+  })
+
+  it('keeps the snap of a drag that held Shift until just before the release', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('line'))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 } })
+      v.fire('canvas-drag', { position: { x: 30, y: 40 }, shift: true })
+      v.fire('canvas-drag-end', { position: { x: 30, y: 40 } })
+    })
+    const [, end] = onAddShape.mock.calls[0][0].points
+    expect(end.x).toBeCloseTo(50 / Math.SQRT2)
+    expect(end.y).toBeCloseTo(50 / Math.SQRT2)
+  })
+
   it('draws a bracket with its arms left of the drag: top to bottom is "["', async () => {
     const { v } = await mount(baseArgs())
     act(() => latest.setAddingShape('bracket'))
@@ -386,6 +413,16 @@ describe('useTourViewer canvas and list linkage', () => {
     rerender(editing({ selectedStep: stepObj(2) }))
     act(() => click(v, 100, 82))
     expect(onPickAnnotation).not.toHaveBeenCalled()
+  })
+
+  it('picks where the annotations are drawn while the view is still moving', async () => {
+    const { v } = await mount(editing())
+    // Mid-animation the target viewport is elsewhere; overlays are drawn at
+    // the current one.
+    ;(v.viewport as unknown as { pixelFromPoint: (p: { x: number; y: number }, current?: boolean) => unknown }).pixelFromPoint =
+      (p, current) => (current ? p : { x: p.x + 1000, y: p.y })
+    act(() => click(v, 100, 82))
+    expect(onPickAnnotation).toHaveBeenCalledWith('pin:p1', false)
   })
 
   it('does not pick under a short drawing drag, which OSD ends before its click', async () => {
