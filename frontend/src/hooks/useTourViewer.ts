@@ -182,10 +182,11 @@ export function useTourViewer({
   // Each annotation's overlay by annotationKey, and the open group's box.
   const annotationOverlaysRef = useRef(new Map<string, AnnotationOverlay>())
   const groupBoxRef = useRef<HTMLElement | null>(null)
-  // The edited step as last drawn (its annotations, their badges, and what
-  // the drawing was keyed on), so that opening or closing a group changes
-  // only that group's overlays (see showOpenGroup).
+  // The edited step as last drawn (the viewer it is on, its annotations,
+  // their badges, and what the drawing was keyed on), so that opening or
+  // closing a group changes only that group's overlays (see showOpenGroup).
   const drawnRef = useRef<{
+    viewer: OpenSeadragon.Viewer
     deps: readonly unknown[]
     pins: EditState['pins']
     shapes: EditState['shapes_l0']
@@ -447,6 +448,9 @@ export function useTourViewer({
   ) {
     const viewer = osdRef.current
     indexShownRef.current = false
+    // Nothing drawn now: a group opened next must draw the step, not only
+    // the group (on a viewer built since, the record would be another's).
+    drawnRef.current = null
     if (!viewer) return
     // Clear first, unconditionally: when the selected step becomes null (e.g.
     // the admin deletes the currently-selected step) the caller re-runs this
@@ -476,7 +480,7 @@ export function useTourViewer({
     })
     if (numbers) {
       drawGroupBox(viewer, pins, shapes, openGroup)
-      drawnRef.current = { deps: [], pins, shapes, numbers }
+      drawnRef.current = { viewer, deps: [], pins, shapes, numbers }
     }
 
     applyAllLabelCounterRotations()
@@ -588,7 +592,8 @@ export function useTourViewer({
   function showOpenGroup(openGroup: string | null): boolean {
     const viewer = osdRef.current
     const drawn = drawnRef.current
-    if (!viewer || !drawn) return false
+    // Drawn on this viewer: one built since has none of these overlays.
+    if (!viewer || !drawn || drawn.viewer !== viewer) return false
     const numbers = annotationNumbers(drawn.pins, drawn.shapes, openGroup)
     const changed = orderAnnotations(drawn.pins, drawn.shapes).filter((entry) => {
       const key = annotationKey(entry.kind, entry.item.id)

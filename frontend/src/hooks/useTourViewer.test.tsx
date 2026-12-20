@@ -431,6 +431,35 @@ describe('useTourViewer groups on the canvas', () => {
     expect(v.overlays.length - added).toBe(5)
   })
 
+  it('draws the whole step on a new viewer when a group opens before it has drawn', async () => {
+    // Three loose pins and a group of two.
+    const st = {
+      ...stepObj(1),
+      pins: [
+        ...[0, 1, 2].map((i) => ({ id: `q${i}`, x: 100 + 40 * i, y: 300, shape: 'pin', color: 'red', rotation_deg: 0, label: '', z: 1_000_001 + i, group_id: '' })),
+        { id: 'p1', x: 50, y: 60, shape: 'pin', color: 'blue', rotation_deg: 0, label: '', z: 1_000_000, group_id: 'g1' },
+      ],
+      shapes_l0: [{
+        id: 's1', kind: 'rect', x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+        points: [], smoothing: true, label: '', label_position: 'above', z: 0, group_id: 'g1',
+      }],
+    } as unknown as Step
+    const args = (openGroupId: string | null, debugMode = false) => baseArgs({
+      selectedStep: st, editingStep: st, openGroupId, debugMode,
+      editState: editStateFor({ pins: st.pins, shapes_l0: st.shapes_l0 as EditState['shapes_l0'] }),
+    })
+    const { rerender } = await mount(args(null))
+    // The viewer is built again (debug mode toggled); the new one has not
+    // opened yet when the group is opened.
+    rerender(args(null, true))
+    await waitFor(() => expect(osd.viewers).toHaveLength(2))
+    const b = osd.viewers[1]
+    rerender(args('g1', true))
+    // All five annotations and the box, not the members alone.
+    expect(b.shown()).toHaveLength(6)
+    expect(b.shown()[5].dataset.groupBox).toBe('g1')
+  })
+
   it('draws the step afresh when its annotations change with the group', async () => {
     const st = groupedStep()
     const args = (openGroupId: string | null, pins = st.pins) => baseArgs({
