@@ -422,6 +422,95 @@ def test_step_leaving_fk_violation_is_rolled_back(tmp_path, monkeypatch):
     assert _fk_enabled(eng) == 1
 
 
+def _dangling_child(eng, child_id=99, parent_id=42):
+    """A child row pointing at no parent, written the way a restore or a
+    hand edit would leave one: with enforcement off for that write."""
+    with eng.connect() as conn:
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.exec_driver_sql(
+            f"INSERT INTO child(id, parent_id) VALUES ({child_id}, {parent_id})"
+        )
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        conn.commit()
+
+
+def test_the_real_migrations_run_over_a_dangling_reference_already_there(
+    tmp_path, caplog,
+):
+    """An upgrade must not stop at a reference that already pointed nowhere
+    (an orphaned tour, which the API serves): refusing the step for it kept
+    the app from starting until the database was repaired by hand. The real
+    migration list runs from the first released schema."""
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+
+    with caplog.at_level("WARNING", logger="wsi_app.migrations"):
+        applied = run_migrations(eng, recorded_sv=6)
+
+    assert applied == [m.version for m in migrations.MIGRATIONS if m.version > 6]
+    assert applied  # the step under test did run
+    assert app_meta.read_recorded_schema_version(eng) == migrations.CURRENT_SCHEMA_VERSION
+    with eng.connect() as conn:
+        # Left as it is, and named in the log.
+        assert conn.exec_driver_sql("SELECT parent_id FROM child WHERE id = 99").scalar() == 42
+    assert "already holds 1 foreign key violation(s)" in caplog.text
+    assert "child rowid=99 -> parent" in caplog.text
+    assert _fk_enabled(eng) == 1
+
+
+def test_step_adding_a_violation_beside_one_already_there_is_rolled_back(tmp_path, monkeypatch):
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+
+    def orphan(conn):
+        conn.exec_driver_sql("CREATE TABLE step_marker (id INTEGER)")
+        conn.exec_driver_sql("INSERT INTO child(id, parent_id) VALUES (100, 43)")
+
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="orphan", upgrade=orphan),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    # Only the new one is the step's.
+    with pytest.raises(RuntimeError, match=r"left 1 foreign key violation\(s\): child rowid=100 -> parent;"):
+        run_migrations(eng, recorded_sv=1)
+
+    with eng.connect() as conn:
+        ids = conn.exec_driver_sql("SELECT id FROM child ORDER BY id").scalars().all()
+        tables = {r[0] for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert ids == [10, 11, 12, 99]
+    assert "step_marker" not in tables
+    assert app_meta.read_recorded_schema_version(eng) is None
+    assert _fk_enabled(eng) == 1
+
+
+def test_rebuilding_a_table_keeps_its_old_dangling_reference(tmp_path, monkeypatch):
+    """The documented rebuild of the child table copies the old dangling row
+    as it is: still one violation, the same one, so the step commits."""
+    eng = _fk_engine(tmp_path)
+    _dangling_child(eng)
+
+    def rebuild_child(conn):
+        conn.exec_driver_sql(
+            "CREATE TABLE child_new (id INTEGER PRIMARY KEY, parent_id INTEGER "
+            "NOT NULL REFERENCES parent(id) ON DELETE CASCADE, note TEXT NOT NULL DEFAULT '')"
+        )
+        conn.exec_driver_sql("INSERT INTO child_new(id, parent_id) SELECT id, parent_id FROM child")
+        conn.exec_driver_sql("DROP TABLE child")
+        conn.exec_driver_sql("ALTER TABLE child_new RENAME TO child")
+
+    monkeypatch.setattr(migrations, "MIGRATIONS", [
+        Migration(version=2, description="rebuild child", upgrade=rebuild_child),
+    ])
+    monkeypatch.setattr(migrations, "CURRENT_SCHEMA_VERSION", 2)
+
+    assert run_migrations(eng, recorded_sv=1) == [2]
+    with eng.connect() as conn:
+        assert conn.exec_driver_sql("SELECT id FROM child ORDER BY id").scalars().all() == [10, 11, 12, 99]
+        assert "note" in {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(child)")}
+
+
 def test_only_pending_run_from_recorded_version(tmp_path, monkeypatch):
     eng = _engine(tmp_path)
     _create_app_meta(eng)

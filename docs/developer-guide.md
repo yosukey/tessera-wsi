@@ -900,9 +900,12 @@ that failed after a `CREATE`/`ALTER` would leave it behind). Because
 `PRAGMA foreign_keys` is a silent no-op inside a transaction, the runner follows
 SQLite's [documented procedure](https://www.sqlite.org/lang_altertable.html#otheralter)
 around every step: it sets `foreign_keys=OFF` on the connection *before*
-`BEGIN IMMEDIATE`, runs `PRAGMA foreign_key_check` inside the transaction just
-before COMMIT (any violation raises and rolls the whole step back), and then
-restores the connection's previous setting. A migration can therefore rebuild a
+`BEGIN IMMEDIATE`, runs `PRAGMA foreign_key_check` inside the transaction at
+the start of the step and again just before COMMIT, and then restores the
+connection's previous setting. A violation the step added raises and rolls the
+whole step back. One the database already held (a row an older build left
+pointing at a deleted parent) is logged as a warning and left as it is: it is
+no reason to refuse the upgrade, and the step did not cause it. A migration can therefore rebuild a
 table other tables reference — create `new_x`, copy, `DROP TABLE x`,
 `ALTER TABLE new_x RENAME TO x` — without `ON DELETE CASCADE` wiping the child
 rows (`db.py` turns enforcement on for every connection, so without this the

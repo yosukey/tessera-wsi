@@ -266,13 +266,21 @@ def test_public_get_tour_with_missing_parent_slide_is_not_500(
         raw.close()
     db_session.expire_all()
 
-    r = client.get(f"/api/tours/{public_id}", headers=admin_headers)
-    assert r.status_code == 200, r.text
-    assert r.json()["tour"]["slide_public_id"] == ""
+    try:
+        r = client.get(f"/api/tours/{public_id}", headers=admin_headers)
+        assert r.status_code == 200, r.text
+        assert r.json()["tour"]["slide_public_id"] == ""
 
-    # Anonymous callers still get a clean 404 from the parent gate.
-    r2 = client.get(f"/api/tours/{public_id}")
-    assert r2.status_code == 404, r2.text
+        # Anonymous callers still get a clean 404 from the parent gate.
+        r2 = client.get(f"/api/tours/{public_id}")
+        assert r2.status_code == 404, r2.text
+    finally:
+        # The test DB is shared by the whole run: a dangling reference left
+        # here fails every later test that checks foreign keys (the startup
+        # lifespan runs that check, for one).
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DELETE FROM tours WHERE id = ?", (tour_id,))
+        db_session.expire_all()
 
 
 def test_step_update_requires_a_label_when_one_is_sent(client, admin_headers, slide):

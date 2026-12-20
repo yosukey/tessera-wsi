@@ -72,15 +72,20 @@ Foreign keys: the runner follows SQLite's documented procedure for changes
 ALTER TABLE cannot express (https://www.sqlite.org/lang_altertable.html#otheralter)
 — it turns ``foreign_keys`` OFF on the connection *before* opening each
 step's transaction, runs ``PRAGMA foreign_key_check`` inside the transaction
-before COMMIT (any violation raises and rolls the step back), then restores
-the previous setting. So a migration may rebuild a referenced table (create
-``new_x``, copy, ``DROP TABLE x``, ``ALTER TABLE new_x RENAME TO x``) without
-``ON DELETE CASCADE`` wiping the child rows; it must simply leave every
-reference valid by the time it returns.
+before COMMIT (a violation the step added raises and rolls the step back),
+then restores the previous setting. So a migration may rebuild a referenced
+table (create ``new_x``, copy, ``DROP TABLE x``, ``ALTER TABLE new_x RENAME
+TO x``) without ``ON DELETE CASCADE`` wiping the child rows; it must simply
+leave every reference it found valid still valid by the time it returns.
+A reference that already pointed nowhere before the step (a restore or a
+hand-edited database can hold one) is logged and left as it is: it is not
+the step's doing, and refusing the step for it would keep the app from
+starting on every upgrade until someone repaired the database by hand.
 """
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
@@ -167,23 +172,39 @@ def _foreign_keys_enabled(conn: Connection) -> bool:
     return bool(conn.exec_driver_sql("PRAGMA foreign_keys").scalar())
 
 
-def _assert_no_fk_violations(conn: Connection, m: Migration) -> None:
-    """Refuse to commit a step that left dangling foreign keys.
+def _fk_violations(conn: Connection) -> Counter:
+    """The database's dangling foreign keys, as a multiset of
+    (table, rowid, parent). The constraint's number (fkid) is left out: a
+    rebuild may number a table's constraints afresh. Counted rather than
+    collected, so rows with no rowid (which all read as NULL) still count."""
+    rows = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    return Counter((r[0], r[1], r[2]) for r in rows)
+
+
+def _describe(violations: Counter) -> str:
+    # A handful is enough to diagnose.
+    return ", ".join(
+        f"{table} rowid={rowid} -> {parent}"
+        for table, rowid, parent in list(violations.elements())[:5]
+    )
+
+
+def _assert_no_fk_violations(conn: Connection, m: Migration, before: Counter) -> None:
+    """Refuse to commit a step that left dangling foreign keys of its own.
 
     Runs INSIDE the step's transaction, before COMMIT, so raising here rolls
     the step back together with its stamp. With enforcement off for the step
     (see ``_run_step``) nothing else would notice a rebuild that dropped or
-    renumbered parent rows.
+    renumbered parent rows. ``before`` holds the violations the database
+    already had when the step began; those are not the step's (see the
+    module docstring).
     """
-    rows = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
-    if rows:
-        # (table, rowid, parent, fkid) — a handful is enough to diagnose.
-        sample = ", ".join(
-            f"{r[0]} rowid={r[1]} -> {r[2]}" for r in rows[:5]
-        )
+    added = _fk_violations(conn) - before
+    if added:
         raise RuntimeError(
             f"schema migration {m.version} ({m.description}) left "
-            f"{len(rows)} foreign key violation(s): {sample}; rolled back"
+            f"{sum(added.values())} foreign key violation(s): "
+            f"{_describe(added)}; rolled back"
         )
 
 
@@ -201,7 +222,9 @@ def _run_step(engine: Engine, m: Migration) -> None:
     2. ``BEGIN IMMEDIATE``, the migration, the stamp.
     3. ``PRAGMA foreign_key_check`` before COMMIT, so a step that left
        dangling references rolls back instead of committing corruption that
-       enforcement would otherwise have caught.
+       enforcement would otherwise have caught. Only references the step
+       broke count: the check also runs before the step, and what it found
+       then is reported and allowed.
     4. Restore the connection's previous ``foreign_keys`` setting after the
        transaction ends (commit or rollback), because the connection goes
        back to the shared pool.
@@ -232,8 +255,15 @@ def _run_step(engine: Engine, m: Migration) -> None:
                 # commit/rollback then covers every statement of the step,
                 # DDL included.
                 conn.exec_driver_sql("BEGIN IMMEDIATE")
+                before = _fk_violations(conn)
+                if before:
+                    _logger.warning(
+                        "schema migration %d: the database already holds %d "
+                        "foreign key violation(s), left as they are: %s",
+                        m.version, sum(before.values()), _describe(before),
+                    )
                 m.upgrade(conn)
-                _assert_no_fk_violations(conn, m)
+                _assert_no_fk_violations(conn, m, before)
                 _stamp(conn, m.version)
         finally:
             if fk_was_on:
