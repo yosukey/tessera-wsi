@@ -359,20 +359,23 @@ function useNow() {
 }
 
 // ``unknownBrowser`` names a browser the patterns below do not recognise.
+// iOS is tested before macOS: an iPhone / iPad UA says "like Mac OS X". (An
+// iPad asking for desktop sites, Safari's default there, sends a Mac's UA and
+// reads as macOS.)
 function summariseUserAgent(ua: string, unknownBrowser: string): string {
   if (!ua) return '—'
   let m: RegExpExecArray | null
   const browser =
-    (m = /Edg\/([0-9]+)/.exec(ua)) ? `Edge ${m[1]}` :
-    (m = /Chrome\/([0-9]+)/.exec(ua)) ? `Chrome ${m[1]}` :
-    (m = /Firefox\/([0-9]+)/.exec(ua)) ? `Firefox ${m[1]}` :
+    (m = /Edg(?:A|iOS)?\/([0-9]+)/.exec(ua)) ? `Edge ${m[1]}` :
+    (m = /(?:Chrome|CriOS)\/([0-9]+)/.exec(ua)) ? `Chrome ${m[1]}` :
+    (m = /(?:Firefox|FxiOS)\/([0-9]+)/.exec(ua)) ? `Firefox ${m[1]}` :
     (/Safari\/[0-9]+/.test(ua) && (m = /Version\/([0-9.]+)/.exec(ua))) ? `Safari ${m[1]}` :
     unknownBrowser
   const os =
     /Windows NT ([0-9.]+)/.exec(ua) ? 'Windows' :
+    /iPhone|iPad|iOS/.exec(ua) ? 'iOS' :
     /Mac OS X/.exec(ua) ? 'macOS' :
     /Android/.exec(ua) ? 'Android' :
-    /iPhone|iPad|iOS/.exec(ua) ? 'iOS' :
     /Linux/.exec(ua) ? 'Linux' :
     ''
   return os ? `${browser} / ${os}` : browser
