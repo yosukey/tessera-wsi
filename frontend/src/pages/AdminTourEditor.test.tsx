@@ -24,7 +24,7 @@ const api = vi.hoisted(() => ({
 // The viewer's pending pin, settable per test, and the arguments the editor
 // last gave the viewer (its canvas callbacks).
 const pin = vi.hoisted(() => ({ current: null as null | { x: number; y: number }, set: vi.fn() }))
-const moving = vi.hoisted(() => ({ set: vi.fn() }))
+const moving = vi.hoisted(() => ({ set: vi.fn(), dragging: false, keys: null as string[] | null }))
 const viewerArgs = vi.hoisted(() => ({ current: null as null | Record<string, any> }))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
@@ -43,8 +43,9 @@ vi.mock('../hooks/useTourViewer', () => {
     setAddingPin: noop,
     addingShape: null,
     setAddingShape: noop,
-    moving: null,
+    get moving() { return moving.keys },
     setMoving: (...a: unknown[]) => moving.set(...a),
+    isDraggingMove: () => moving.dragging,
     cancelDraft: noop,
     jumpToStep: noop,
     rememberAppliedView: noop,
@@ -801,11 +802,62 @@ describe('AdminTourEditor annotations moved on the canvas', () => {
     expect(viewerArgs.current!.selectedStep.id).toBe(1)
   })
 
+  it('shows the slide under a move cursor while the mode is armed', async () => {
+    const canvas = () => document.querySelector<HTMLElement>('.osd-with-adjust')!
+    moving.keys = ['pin:p1']
+    try {
+      await openStep()
+      expect(canvas().style.cursor).toBe('move')
+      expect(screen.getByRole('button', { name: 'Move #1' }).getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      moving.keys = null
+    }
+    cleanup()
+    await openStep()
+    expect(canvas().style.cursor).toBe('')
+  })
+
   it('leaves the move mode as the step is closed', async () => {
     await openStep()
     moving.set.mockClear()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(moving.set).toHaveBeenCalledWith(null)
+  })
+
+  it('keeps the step open when its save lands in the middle of a move', async () => {
+    await openStep()
+    let land!: (v: unknown) => void
+    api.adminUpdateStep.mockReturnValue(new Promise((resolve) => { land = resolve }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Mine' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    moving.dragging = true
+    try {
+      await act(async () => { land({ step: { ...annotated(), label: 'Mine', revision: 2 }, revision: 2 }) })
+      expect(await screen.findByText(/Changes made while it was saving/)).toBeTruthy()
+    } finally {
+      moving.dragging = false
+    }
+    // The drag ends: its move is an unsaved change of the step still open.
+    act(() => { viewerArgs.current!.onMoveAnnotations(['pin:p1'], 7, 0) })
+    expect(screen.getByText(/Unsaved changes/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(2))
+    expect(api.adminUpdateStep.mock.calls[1][2].pins[0].x).toBe(12)
+    expect(api.adminUpdateStep.mock.calls[1][3]).toBe(2)
+  })
+
+  it('leaves the move mode as the step is reloaded after a conflict', async () => {
+    await openStep()
+    api.adminUpdateStep.mockRejectedValue(
+      new ApiCodeError('adminTour.apiErr.stepConflict', undefined, { ...annotated(), label: 'Theirs', revision: 3 }),
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Mine' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const reload = await screen.findByRole('button', { name: 'Reload (discard my changes)' })
+    moving.set.mockClear()
+    fireEvent.click(reload)
+    await waitFor(() => expect(moving.set).toHaveBeenCalledWith(null))
   })
 })
 

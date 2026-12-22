@@ -853,7 +853,7 @@ export default function AdminTourEditor() {
     const live = {
       stepId: editingStepIdRef.current,
       state: editStateRef.current ? JSON.stringify(editStateRef.current) : null,
-      unapplied: colorDraftsRef.current.size > 0,
+      unapplied: colorDraftsRef.current.size > 0 || viewer.isDraggingMove(),
     }
     const outcome = resolveStepSave(stepId, submitted, live, result)
     if (outcome.close) {

@@ -103,6 +103,8 @@ const MOVE_SLOP_PX = 5
 type MoveDrag = {
   // The annotations it moves (annotationKey form).
   keys: string[]
+  // The kind of pointer dragging ('mouse', 'touch', 'pen').
+  pointer: string
   // Where it was pressed: on screen, and on the slide.
   press: ShapePoint
   start: ShapePoint
@@ -364,6 +366,12 @@ export function useTourViewer({
   function movingAnnotationKeys(): string[] {
     const state = editStateRef.current
     return movingRef.current && state ? expandKeys(state.pins, state.shapes_l0, movingRef.current) : []
+  }
+
+  // Whether a drag is moving annotations right now: an edit that the edit state
+  // does not show until the drag ends.
+  function isDraggingMove(): boolean {
+    return moveDragRef.current?.active === true
   }
 
   // Forget the drag under way in the move mode, its annotations put back.
@@ -927,26 +935,42 @@ export function useTourViewer({
         }
       })
       v.addHandler('canvas-pinch', () => { gestureMoved = true })
+      // Whether a move is under way by another kind of pointer than `type`: a
+      // palm resting on the screen is no part of the pen's drag.
+      const moveIsOfAnother = (type: string) => isDraggingMove() && moveDragRef.current?.pointer !== type
       // canvas-press only fires for the first contact and canvas-pinch only
       // once the fingers move, so a two-finger tap is caught at the second
       // pointer's own pointerdown (capture phase on the container, so it is
       // seen before OSD's canvas tracker handles it).
       const onPointerDown = (e: Event) => {
-        if ((e as PointerEvent).isPrimary === false) gestureMoved = true
+        const { isPrimary, pointerType } = e as PointerEvent
+        if (isPrimary !== false) return
+        gestureMoved = true
+        // Nor does it move anything: OSD would end it as a drag from the first
+        // finger to the second.
+        if (!moveIsOfAnother(pointerType)) {
+          pressMoves = false
+          dropMoveDrag()
+        }
       }
       v.element.addEventListener('pointerdown', onPointerDown, true)
       // A gesture the browser takes over (a system gesture, a palm on the
       // screen) ends in a pointercancel, after which OSD raises neither a
       // drag-end nor a release: put a move under way back then.
-      v.element.addEventListener('pointercancel', dropMoveDrag, true)
+      const onPointerCancel = (e: Event) => {
+        if (!moveIsOfAnother((e as PointerEvent).pointerType)) dropMoveDrag()
+      }
+      v.element.addEventListener('pointercancel', onPointerCancel, true)
       const detachPinGesture = () => {
         v.element.removeEventListener('pointerdown', onPointerDown, true)
-        v.element.removeEventListener('pointercancel', dropMoveDrag, true)
+        v.element.removeEventListener('pointercancel', onPointerCancel, true)
       }
 
       v.addHandler('canvas-click', (ev: any) => {
         const isClick = pressPos !== null && !gestureMoved
         pressPos = null
+        // Nor does a click in the move mode zoom (OSD's default for a pen's).
+        if (pressMoves) ev.preventDefaultAction = true
         if (!isClick) return
         if (!addingPinRef.current) {
           // Outside the drawing modes a click on an annotation of the edited
@@ -988,11 +1012,13 @@ export function useTourViewer({
         return true
       }
       v.addHandler('canvas-press', (ev: any) => {
+        if (moveIsOfAnother(ev.pointerType)) return
         dropMoveDrag()
         const keys = pressMoves ? movingAnnotationKeys() : []
         if (keys.length === 0) return
         moveDragRef.current = {
           keys,
+          pointer: ev.pointerType,
           press: { x: ev.position.x, y: ev.position.y },
           start: slidePoint(ev.position),
           active: false, dx: 0, dy: 0,
@@ -1003,7 +1029,7 @@ export function useTourViewer({
         ev.preventDefaultAction = true
         const drag = moveDragRef.current
         // Placed at most once per frame, however many events arrive in it.
-        if (!drag || !followMove(drag, ev.position) || moveRafRef.current) return
+        if (!drag || drag.pointer !== ev.pointerType || !followMove(drag, ev.position) || moveRafRef.current) return
         moveRafRef.current = requestAnimationFrame(() => {
           moveRafRef.current = 0
           const d = moveDragRef.current
@@ -1012,13 +1038,15 @@ export function useTourViewer({
       })
       // A second finger makes it a pinch-zoom, as when drawing (below): the
       // move is put back, the mode stays armed, the fingers move the slide.
-      v.addHandler('canvas-pinch', () => {
+      v.addHandler('canvas-pinch', (ev: any) => {
+        if (moveIsOfAnother(ev.pointerType)) return
         pressMoves = false
         dropMoveDrag()
       })
       v.addHandler('canvas-drag-end', (ev: any) => {
         if (!pressMoves) return
         ev.preventDefaultAction = true
+        if (moveIsOfAnother(ev.pointerType)) return
         const drag = moveDragRef.current
         if (!drag || !followMove(drag, ev.position)) {
           dropMoveDrag()
@@ -1301,12 +1329,21 @@ export function useTourViewer({
   }, [moving, shownEdit])
   useEffect(() => {
     if (!moving) return
+    // Seen on the way down: a dialog may be gone by the time the key is here
+    // again, closed by it.
+    let dialogOpen = false
+    const onKeyCapture = () => { dialogOpen = document.querySelector('[role="dialog"]') !== null }
     const onKey = (e: KeyboardEvent) => {
-      // Not the Escape of a field that used it, nor of an input method's.
-      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) setMoving(null)
+      // Not the Escape that closes a dialog, nor of a field that used it, nor
+      // of an input method's.
+      if (e.key === 'Escape' && !dialogOpen && !e.defaultPrevented && !e.isComposing) setMoving(null)
     }
+    window.addEventListener('keydown', onKeyCapture, true)
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKeyCapture, true)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [moving])
 
   // Manage the single draft overlay independently of the committed render
@@ -1430,6 +1467,7 @@ export function useTourViewer({
     setAddingShape,
     moving,
     setMoving,
+    isDraggingMove,
     pendingPin,
     setPendingPin,
     draftShape,

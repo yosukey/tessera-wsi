@@ -24,6 +24,7 @@ import {
   existingKeys,
   expandKeys,
   groupKey,
+  openGroupId,
   removeAnnotations,
   type AnnotationRow,
   type GroupRow,
@@ -55,7 +56,7 @@ type T = (key: any, vars?: any) => string
 
 export interface AnnotationListProps {
   editState: EditState
-  setEditState: (next: EditState) => void
+  setEditState: React.Dispatch<React.SetStateAction<EditState | null>>
   hasNext: boolean
   addingPin: boolean
   setAddingPin: (v: boolean) => void
@@ -243,11 +244,17 @@ export default function TourAnnotationList({
   const commit = (next: { pins: PinItem[]; shapes_l0: Shape[] }) => {
     setEditState({ ...editState, ...normalizeGroups(next.pins, next.shapes_l0) })
   }
+  // These three also run as a colour's box loses the focus to the slide, in the
+  // very event that ends a drag there: they change the state as that drag left
+  // it, which this render has not seen yet.
   const updatePin = (pinId: string, patch: Partial<PinItem>) => {
-    setEditState({ ...editState, pins: pins.map((p) => (p.id === pinId ? { ...p, ...patch } : p)) })
+    setEditState((prev) => prev && { ...prev, pins: prev.pins.map((p) => (p.id === pinId ? { ...p, ...patch } : p)) })
   }
   const updateShape = (shapeId: string, patch: Partial<Shape>) => {
-    setEditState({ ...editState, shapes_l0: shapes.map((s) => (s.id === shapeId ? { ...s, ...patch } : s)) })
+    setEditState((prev) => prev && { ...prev, shapes_l0: prev.shapes_l0.map((s) => (s.id === shapeId ? { ...s, ...patch } : s)) })
+  }
+  const recolor = (groupId: string, color: string) => {
+    setEditState((prev) => prev && { ...prev, ...recolorGroup(prev.pins, prev.shapes_l0, groupId, color) })
   }
   const moveRow = (rowKey: string, move: LayerMove) => {
     commit(moveBlock(pins, shapes, (b) => blockKey(b) === rowKey, move))
@@ -312,6 +319,19 @@ export default function TourAnnotationList({
     // As for a shape tool: the armed pin is cleared by the hook, its choice here.
     if (next !== null) setPendingPinShape(null)
   }
+  // The mode is over once no button here shows it on: other rows ticked, the
+  // rows grouped, the member's group closed, the list folded away. The next
+  // drag would otherwise move annotations that nothing says it is about to.
+  const openGroup = openGroupId(rows, openKey)
+  const movingShown = movingKeys !== null && (isMoving(selected) || rows.some((r) => (
+    isMoving([r.key]) || (r.kind === 'group' && r.groupId === openGroup && r.members.some((m) => isMoving([m.key])))
+  )))
+  const setMovingKeysRef = React.useRef(setMovingKeys)
+  React.useEffect(() => { setMovingKeysRef.current = setMovingKeys }, [setMovingKeys])
+  React.useEffect(() => {
+    if (movingKeys !== null && !movingShown) setMovingKeysRef.current(null)
+  }, [movingKeys, movingShown])
+  React.useEffect(() => () => setMovingKeysRef.current(null), [])
 
   const armedHint = addingPin
     ? `${t(`adminTour.pinShape.${pendingPinShape ?? 'pin'}`)}：${t('adminTour.clickCanvasToPlace')}`
@@ -442,7 +462,7 @@ export default function TourAnnotationList({
                     if (drawIntoGroup === row.groupId) setDrawIntoGroup(null)
                     setOpenKey(null)
                   }}
-                  onRecolor={(c) => setEditState({ ...editState, ...recolorGroup(pins, shapes, row.groupId, c) })}
+                  onRecolor={(c) => recolor(row.groupId, c)}
                   onDrawInto={() => setDrawIntoGroup(drawIntoGroup === row.groupId ? null : row.groupId)}
                   isMoving={isMoving}
                   toggleMoving={toggleMoving}

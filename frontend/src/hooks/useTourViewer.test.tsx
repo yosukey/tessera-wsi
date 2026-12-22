@@ -139,7 +139,7 @@ async function mount(args: HookArgs) {
   await waitFor(() => expect(osd.viewers).toHaveLength(1))
   const v = osd.viewers[0]
   act(() => v.fire('open', {}))
-  return { v, rerender: (next: HookArgs) => view.rerender(<Harness {...next} />) }
+  return { v, rerender: (next: HookArgs) => view.rerender(<Harness {...next} />), unmount: view.unmount }
 }
 
 beforeEach(() => {
@@ -748,6 +748,30 @@ describe('useTourViewer moving annotations', () => {
     expect(v.updateOverlay).toHaveBeenCalledTimes(1)
   })
 
+  it('says whether a drag is moving annotations: from past the slop to its end', async () => {
+    const { v } = await mount(editing())
+    const seen: boolean[] = []
+    const note = () => seen.push(latest.isDraggingMove())
+    act(() => latest.setMoving(['pin:p1']))
+    act(() => { press(v, 0, 0); drag(v, 3, 0); note(); drag(v, 30, 0); note(); release(v, 30, 0); note() })
+    expect(seen).toEqual([false, true, false])
+  })
+
+  it('puts a move under way back when the viewer is built again', async () => {
+    const args = editing()
+    const { v, rerender } = await mount(args)
+    act(() => latest.setMoving(['pin:p1']))
+    act(() => { press(v, 0, 0); drag(v, 60, 10) })
+    rerender({ ...args, debugMode: true })
+    await waitFor(() => expect(osd.viewers).toHaveLength(2))
+    const b = osd.viewers[1]
+    act(() => { b.fire('open', {}) })
+    expect(b.at.get(marker(b, '#1'))).toMatchObject({ x: 100, y: 100 })
+    // The mode is still armed, for the new viewer.
+    act(() => { press(b, 0, 0); drag(b, 20, 0); release(b, 20, 0) })
+    expect(onMoveAnnotations.mock.calls).toEqual([[['pin:p1'], 20, 0]])
+  })
+
   it('moves a group as its members, its box along with them', async () => {
     const { v } = await mount(editing({ openGroupId: 'g1' }))
     const box = v.overlays.find((el) => el.dataset.groupBox)!
@@ -812,6 +836,84 @@ describe('useTourViewer moving annotations', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true }))
     })
     expect(latest.moving).toEqual(['pin:p1'])
+  })
+
+  it('leaves an Escape that closes a dialog to it, also one gone before the key is seen again', async () => {
+    await mount(editing())
+    act(() => latest.setMoving(['pin:p1']))
+    const dialog = document.body.appendChild(document.createElement('div'))
+    dialog.setAttribute('role', 'dialog')
+    const close = () => dialog.remove()
+    document.addEventListener('keydown', close)
+    const escape = () => act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    try {
+      escape()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(latest.moving).toEqual(['pin:p1'])
+      escape()
+      expect(latest.moving).toBeNull()
+    } finally {
+      document.removeEventListener('keydown', close)
+      close()
+    }
+  })
+
+  it('moves nothing by a two-finger tap, which ends as a drag between the fingers', async () => {
+    const { v } = await mount(editing())
+    act(() => latest.setMoving(['pin:p1']))
+    act(() => {
+      v.fire('canvas-press', { position: { x: 0, y: 0 }, pointerType: 'touch' })
+      v.fire('canvas-drag', { position: { x: 2, y: 0 }, pointerType: 'touch' })
+      v.element.dispatchEvent(Object.assign(new Event('pointerdown'), { isPrimary: false, pointerType: 'touch' }))
+      v.fire('canvas-drag-end', { position: { x: 220, y: 60 }, pointerType: 'touch' })
+    })
+    expect(onMoveAnnotations).not.toHaveBeenCalled()
+    expect(latest.moving).toEqual(['pin:p1'])
+  })
+
+  it('keeps a pen\'s move apart from a palm resting on the screen', async () => {
+    const { v } = await mount(editing())
+    act(() => latest.setMoving(['pin:p1']))
+    const pen = (name: string, x: number) => v.fire(name, { position: { x, y: 0 }, pointerType: 'pen' })
+    const palm = (name: string, x: number) => v.fire(name, { position: { x, y: 500 }, pointerType: 'touch' })
+    const dom = (type: string, isPrimary: boolean) =>
+      v.element.dispatchEvent(Object.assign(new Event(type), { isPrimary, pointerType: 'touch' }))
+    let palmDrag: Record<string, unknown> = {}
+    act(() => {
+      pen('canvas-press', 0); pen('canvas-drag', 20)
+      palm('canvas-press', 600); palmDrag = palm('canvas-drag', 620)
+    })
+    await frame()
+    expect(palmDrag.preventDefaultAction).toBe(true)
+    expect(v.at.get(marker(v, '#1'))).toMatchObject({ x: 120, y: 100 })
+    act(() => {
+      dom('pointerdown', false); palm('canvas-pinch', 630); palm('canvas-drag-end', 640); dom('pointercancel', true)
+      pen('canvas-drag', 40)
+    })
+    await frame()
+    expect(v.at.get(marker(v, '#1'))).toMatchObject({ x: 140, y: 100 })
+    act(() => { pen('canvas-drag-end', 50) })
+    expect(onMoveAnnotations.mock.calls).toEqual([[['pin:p1'], 50, 0]])
+  })
+
+  it('does not zoom by a click in the mode', async () => {
+    const { v } = await mount(editing())
+    const tap = () => {
+      v.fire('canvas-press', { position: { x: 600, y: 500 }, pointerType: 'pen' })
+      return v.fire('canvas-click', { position: { x: 600, y: 500 }, quick: true, pointerType: 'pen' })
+    }
+    act(() => { expect(tap().preventDefaultAction).toBe(false) })
+    act(() => latest.setMoving(['pin:p1']))
+    act(() => { expect(tap().preventDefaultAction).toBe(true) })
+    expect(latest.moving).toEqual(['pin:p1'])
+  })
+
+  it('stops listening for a cancelled pointer with its viewer', async () => {
+    const { v, unmount } = await mount(editing())
+    const gone = vi.spyOn(v.element, 'removeEventListener')
+    const removed = (type: string) => gone.mock.calls.filter(([t]) => t === type).length
+    unmount()
+    expect([removed('pointerdown'), removed('pointercancel')]).toEqual([1, 1])
   })
 
   it('puts a move back when it turns into a pinch, still armed for the next drag', async () => {
