@@ -24,10 +24,11 @@ import {
 } from '../lib/tourShapes'
 import { makeShapeId, stepPins, type EditState, type Step } from '../lib/tourEditHelpers'
 import { orderAnnotations, nextShapeZ, type OrderedAnnotation } from '../lib/tourLayers'
-import { annotationKey, annotationNumbers } from '../lib/tourAnnotationList'
+import { annotationKey, annotationNumbers, expandKeys } from '../lib/tourAnnotationList'
 import { groupBounds } from '../lib/tourGroups'
 import { hitTestAnnotations } from '../lib/tourHitTest'
 import { bracketPoints, snapTo45 } from '../lib/tourBracket'
+import { movedOnly } from '../lib/tourMove'
 import { captureStepFrame, fovFromPhysical, stepMpp, stepViewportBounds } from '../lib/tourStepView'
 
 type TourLike = { slide_id: number } | null
@@ -55,6 +56,9 @@ interface Args {
   // its annotationKey, and whether Shift / Ctrl / ⌘ was held (add to the
   // selection rather than open it).
   onPickAnnotation?: (key: string, additive: boolean) => void
+  // A drag in the move mode ended (see setMoving): the annotations moved
+  // (annotationKey form, a group as its members) and by how many level-0 px.
+  onMoveAnnotations?: (keys: string[], dx: number, dy: number) => void
 }
 
 // The box drawn around the open group's members: dotted, in the editor's
@@ -89,6 +93,24 @@ const HIGHLIGHT_OUTLINE = '2px solid #059669'
 // follows a stroke's or a marker's own outline and sits beside the outline
 // of a selected one.
 const HOVER_FILTER = 'drop-shadow(0 0 2px #f59e0b) drop-shadow(0 0 5px #f59e0b)'
+
+// How far (in screen pixels) the pointer must travel from where it was pressed
+// before a drag in the move mode moves anything: OSD's clickDistThreshold. A
+// click that wobbles leaves the annotation, and the mode, as they are.
+const MOVE_SLOP_PX = 5
+
+// A drag under way in the move mode.
+type MoveDrag = {
+  // The annotations it moves (annotationKey form).
+  keys: string[]
+  // Where it was pressed: on screen, and on the slide.
+  press: ShapePoint
+  start: ShapePoint
+  // Whether it has left MOVE_SLOP_PX, and how far it has moved them so far.
+  active: boolean
+  dx: number
+  dy: number
+}
 
 // One annotation's overlay, and the parts of it that follow the view.
 type AnnotationOverlay = {
@@ -147,6 +169,7 @@ export function useTourViewer({
   openGroupId = null,
   hoverKeys = [],
   onPickAnnotation,
+  onMoveAnnotations,
 }: Args) {
   const viewerDivRef = useRef<HTMLDivElement | null>(null)
   const scaleBarDivRef = useRef<HTMLDivElement | null>(null)
@@ -200,6 +223,11 @@ export function useTourViewer({
   const draftOverlayElRef = useRef<HTMLElement | null>(null)
   const addingPinRef = useRef(false)
   const addingShapeRef = useRef<ShapeKind | null>(null)
+  // The rows the move mode is armed for (see setMoving), the drag it is in,
+  // and the frame that drag's next preview waits for.
+  const movingRef = useRef<readonly string[] | null>(null)
+  const moveDragRef = useRef<MoveDrag | null>(null)
+  const moveRafRef = useRef(0)
   // Defaults for newly-drawn shapes. The user edits color / fill / opacity
   // on the per-shape card after creation rather than configuring presets
   // up front, so these stay constant for the lifetime of the editor.
@@ -215,6 +243,7 @@ export function useTourViewer({
   const onAddPinRef = useRef(onAddPin)
   const onAddShapeRef = useRef(onAddShape)
   const onPickAnnotationRef = useRef(onPickAnnotation)
+  const onMoveAnnotationsRef = useRef(onMoveAnnotations)
   // The committed overlays of the step on screen by annotationKey, and
   // whether that step is the edited one (the one a click can pick from).
   const annotationElsRef = useRef(new Map<string, HTMLElement>())
@@ -231,6 +260,7 @@ export function useTourViewer({
 
   const [addingPin, setAddingPinState] = useState(false)
   const [addingShape, setAddingShapeState] = useState<ShapeKind | null>(null)
+  const [moving, setMovingState] = useState<readonly string[] | null>(null)
   const [pendingPin, setPendingPin] = useState<{ x: number; y: number } | null>(null)
   const [draftShape, setDraftShape] = useState<Shape | null>(null)
   const [osdGen, setOsdGen] = useState(0)
@@ -280,9 +310,9 @@ export function useTourViewer({
     return () => ctrl.abort()
   }, [])
 
-  // Pin-placement and shape-drawing are mutually exclusive canvas modes:
-  // a single canvas gesture can't mean both "drop a pin here" and "drag a
-  // rectangle". Entering either mode therefore cancels the other (and any
+  // Pin-placement, shape-drawing and moving are mutually exclusive canvas
+  // modes: a single canvas gesture can't mean both "drop a pin here" and "drag
+  // a rectangle". Entering one therefore cancels the others (and any
   // in-progress shape draft) so the toolbars and the canvas can never be
   // armed for two conflicting actions at once.
   function setAddingPin(v: boolean) {
@@ -292,6 +322,7 @@ export function useTourViewer({
       addingShapeRef.current = null
       setAddingShapeState(null)
       resetDrag()
+      setMoving(null)
     }
   }
   function setAddingShape(v: ShapeKind | null) {
@@ -302,7 +333,99 @@ export function useTourViewer({
     } else {
       addingPinRef.current = false
       setAddingPinState(false)
+      setMoving(null)
     }
+  }
+
+  // Arm the move mode for rows of the editor's list (a group's stands for its
+  // members), or leave it (null). The next drag, wherever on the slide it
+  // starts, moves those annotations by as much as it travels, and its end
+  // leaves the mode: what is moved is settled by the button pressed, never by
+  // what lies under the pointer, so neither a pan nor a crowd of annotations
+  // can be mistaken for it. Leaving the mode puts a drag under way back.
+  function setMoving(keys: readonly string[] | null) {
+    dropMoveDrag()
+    const next = keys && keys.length > 0 ? keys : null
+    if (next === null && movingRef.current === null) return
+    movingRef.current = next
+    setMovingState(next)
+    if (next) {
+      addingPinRef.current = false
+      setAddingPinState(false)
+      addingShapeRef.current = null
+      setAddingShapeState(null)
+      resetDrag()
+      bringIntoView(movingAnnotationKeys())
+    }
+    applyHover()
+  }
+
+  // The annotations the move mode is armed for, as they are now.
+  function movingAnnotationKeys(): string[] {
+    const state = editStateRef.current
+    return movingRef.current && state ? expandKeys(state.pins, state.shapes_l0, movingRef.current) : []
+  }
+
+  // Forget the drag under way in the move mode, its annotations put back.
+  function dropMoveDrag() {
+    cancelMoveFrame()
+    const drag = moveDragRef.current
+    moveDragRef.current = null
+    if (drag?.active) showMovedBy(drag.keys, 0, 0)
+  }
+
+  function cancelMoveFrame() {
+    if (moveRafRef.current) {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = 0
+    }
+  }
+
+  // Show annotations of the edited step `dx`, `dy` level-0 px from where they
+  // are stored, and the open group's box around them. Only their overlays are
+  // placed anew: a drag redraws nothing until it ends.
+  function showMovedBy(keys: readonly string[], dx: number, dy: number) {
+    const viewer = osdRef.current
+    const state = editStateRef.current
+    if (!viewer || !state) return
+    const moved = new Set(keys)
+    const box = groupBoxRef.current
+    const members: OrderedAnnotation[] = []
+    for (const stored of orderAnnotations(state.pins, state.shapes_l0)) {
+      const key = annotationKey(stored.kind, stored.item.id)
+      let entry = stored
+      if (moved.has(key)) {
+        entry = { ...stored, item: { ...stored.item, x: stored.item.x + dx, y: stored.item.y + dy } } as OrderedAnnotation
+        const overlay = annotationOverlaysRef.current.get(key)
+        if (overlay) viewer.updateOverlay(overlay.root, overlayLocation(viewer, entry))
+      }
+      if (box && entry.item.group_id === box.dataset.groupBox) members.push(entry)
+    }
+    const bounds = box && groupBounds(members)
+    if (box && bounds) viewer.updateOverlay(box, viewportRect(viewer, bounds))
+  }
+
+  // Pan to annotations that are out of view (their row was found in the list),
+  // so that what is about to be moved can be seen.
+  function bringIntoView(keys: readonly string[]) {
+    const viewer = osdRef.current
+    const state = editStateRef.current
+    if (!viewer || !state) return
+    const wanted = new Set(keys)
+    const box = groupBounds(orderAnnotations(state.pins, state.shapes_l0)
+      .filter((e) => wanted.has(annotationKey(e.kind, e.item.id))))
+    if (!box) return
+    const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) =>
+      viewer.viewport.pixelFromPoint(viewer.viewport.imageToViewportCoordinates(
+        new OpenSeadragon.Point(box.x + i * box.w, box.y + j * box.h),
+      )))
+    const size = viewer.viewport.getContainerSize()
+    const outside = corners.every((c) => c.x < 0) || corners.every((c) => c.x > size.x)
+      || corners.every((c) => c.y < 0) || corners.every((c) => c.y > size.y)
+    if (!outside) return
+    viewer.viewport.panTo(viewer.viewport.imageToViewportCoordinates(
+      new OpenSeadragon.Point(box.x + box.w / 2, box.y + box.h / 2),
+    ))
   }
 
   // Drop any in-progress drag: its refs, the queued draft frame (which would
@@ -351,6 +474,7 @@ export function useTourViewer({
   useEffect(() => { onAddPinRef.current = onAddPin }, [onAddPin])
   useEffect(() => { onAddShapeRef.current = onAddShape }, [onAddShape])
   useEffect(() => { onPickAnnotationRef.current = onPickAnnotation }, [onPickAnnotation])
+  useEffect(() => { onMoveAnnotationsRef.current = onMoveAnnotations }, [onMoveAnnotations])
 
   function clearOverlays() {
     const viewer = osdRef.current
@@ -392,11 +516,13 @@ export function useTourViewer({
     })
   }
 
-  // Make the rows under the pointer glow (see HOVER_FILTER), and only them.
+  // Make the rows under the pointer glow (see HOVER_FILTER), and only them; in
+  // the move mode, what it moves instead.
   function applyHover() {
+    const keys = movingRef.current ? movingAnnotationKeys() : hoverKeysRef.current
     markOverlays(
       glowingRef.current,
-      indexShownRef.current ? hoverKeysRef.current : [],
+      indexShownRef.current ? keys : [],
       (el) => { el.style.filter = HOVER_FILTER },
       (el) => { el.style.filter = '' },
     )
@@ -486,6 +612,20 @@ export function useTourViewer({
     applyAllLabelCounterRotations()
     applyHover()
     applyHighlight()
+    // Drawn again in the middle of a move (a save landed): keep it moved.
+    const drag = moveDragRef.current
+    if (drag?.active && showIndex) showMovedBy(drag.keys, drag.dx, drag.dy)
+  }
+
+  function viewportRect(viewer: OpenSeadragon.Viewer, box: { x: number; y: number; w: number; h: number }): OpenSeadragon.Rect {
+    return viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(box.x, box.y, box.w, box.h))
+  }
+
+  // Where an annotation's overlay goes: a pin at its point, a shape on its box.
+  function overlayLocation(viewer: OpenSeadragon.Viewer, entry: OrderedAnnotation): OpenSeadragon.Point | OpenSeadragon.Rect {
+    return entry.kind === 'pin'
+      ? viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(entry.item.x, entry.item.y))
+      : viewportRect(viewer, entry.item)
   }
 
   // Add one annotation's overlay, on top of the others, and record it.
@@ -500,12 +640,11 @@ export function useTourViewer({
       const p = entry.item
       const shape = normalizePinShape(p.shape)
       const overlay = createPinOverlay(shape, p.color, p.rotation_deg, p.label, badge)
-      const pt = viewer.viewport.imageToViewportCoordinates(new OpenSeadragon.Point(p.x, p.y))
       // A pin's size is fixed (its root has a set width and height; label
       // and badge hang outside it): OSD need not measure it on every frame,
       // a read that, between the other overlays' writes, forced a layout per
       // pin per frame.
-      viewer.addOverlay({ element: overlay.root, location: pt, placement: pinPlacement(shape), checkResize: false })
+      viewer.addOverlay({ element: overlay.root, location: overlayLocation(viewer, entry), placement: pinPlacement(shape), checkResize: false })
       added = {
         root: overlay.root,
         labelRotator: overlay.labelRotator,
@@ -515,8 +654,7 @@ export function useTourViewer({
     } else {
       const sh = entry.item
       const overlay = createShapeOverlay(sh, badge)
-      const vp = viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(sh.x, sh.y, sh.w, sh.h))
-      viewer.addOverlay({ element: overlay.root, location: vp })
+      viewer.addOverlay({ element: overlay.root, location: overlayLocation(viewer, entry) })
       added = { root: overlay.root, labelRotator: null, graphic: null, shape: overlay.labelRotator ? overlay : null }
     }
     overlayElsRef.current.push(added.root)
@@ -575,10 +713,7 @@ export function useTourViewer({
     el.style.borderRadius = '6px'
     el.style.pointerEvents = 'none'
     el.dataset.groupBox = openGroup
-    viewer.addOverlay({
-      element: el,
-      location: viewer.viewport.imageToViewportRectangle(new OpenSeadragon.Rect(box.x, box.y, box.w, box.h)),
-    })
+    viewer.addOverlay({ element: el, location: viewportRect(viewer, box) })
     overlayElsRef.current.push(el)
     groupBoxRef.current = el
   }
@@ -774,10 +909,15 @@ export function useTourViewer({
       // which leaves the drawing mode, before the canvas-click of a short
       // drag: that click must not also pick what lies under it.
       let pressDrew = false
+      // Whether the press began in the move mode: its drag never pans, not
+      // even once the move is called off (Escape), until a pinch takes over.
+      let pressMoves = false
       v.addHandler('canvas-press', (ev: any) => {
         pressPos = { x: ev.position.x, y: ev.position.y }
         gestureMoved = false
-        pressDrew = !!addingShapeRef.current
+        // Only the edited step's annotations, and only while it is on screen.
+        pressMoves = movingRef.current !== null && pickableRef.current
+        pressDrew = !!addingShapeRef.current || pressMoves
       })
       v.addHandler('canvas-drag', (ev: any) => {
         if (gestureMoved) return
@@ -795,7 +935,14 @@ export function useTourViewer({
         if ((e as PointerEvent).isPrimary === false) gestureMoved = true
       }
       v.element.addEventListener('pointerdown', onPointerDown, true)
-      const detachPinGesture = () => v.element.removeEventListener('pointerdown', onPointerDown, true)
+      // A gesture the browser takes over (a system gesture, a palm on the
+      // screen) ends in a pointercancel, after which OSD raises neither a
+      // drag-end nor a release: put a move under way back then.
+      v.element.addEventListener('pointercancel', dropMoveDrag, true)
+      const detachPinGesture = () => {
+        v.element.removeEventListener('pointerdown', onPointerDown, true)
+        v.element.removeEventListener('pointercancel', dropMoveDrag, true)
+      }
 
       v.addHandler('canvas-click', (ev: any) => {
         const isClick = pressPos !== null && !gestureMoved
@@ -824,6 +971,71 @@ export function useTourViewer({
         setPendingPin({ x: imgPoint.x, y: imgPoint.y })
         setAddingPin(false)
         ev.preventDefaultAction = true
+      })
+
+      // The move mode (see setMoving): press anywhere, drag, let go.
+      const slidePoint = (position: OpenSeadragon.Point): ShapePoint => {
+        const p = v.viewport.viewportToImageCoordinates(v.viewport.pointFromPixel(position))
+        return { x: p.x, y: p.y }
+      }
+      // Follow the pointer to `position`; false while it is within the slop.
+      const followMove = (drag: MoveDrag, position: OpenSeadragon.Point): boolean => {
+        if (!drag.active && Math.hypot(position.x - drag.press.x, position.y - drag.press.y) <= MOVE_SLOP_PX) return false
+        const p = slidePoint(position)
+        drag.active = true
+        drag.dx = p.x - drag.start.x
+        drag.dy = p.y - drag.start.y
+        return true
+      }
+      v.addHandler('canvas-press', (ev: any) => {
+        dropMoveDrag()
+        const keys = pressMoves ? movingAnnotationKeys() : []
+        if (keys.length === 0) return
+        moveDragRef.current = {
+          keys,
+          press: { x: ev.position.x, y: ev.position.y },
+          start: slidePoint(ev.position),
+          active: false, dx: 0, dy: 0,
+        }
+      })
+      v.addHandler('canvas-drag', (ev: any) => {
+        if (!pressMoves) return
+        ev.preventDefaultAction = true
+        const drag = moveDragRef.current
+        // Placed at most once per frame, however many events arrive in it.
+        if (!drag || !followMove(drag, ev.position) || moveRafRef.current) return
+        moveRafRef.current = requestAnimationFrame(() => {
+          moveRafRef.current = 0
+          const d = moveDragRef.current
+          if (d) showMovedBy(d.keys, d.dx, d.dy)
+        })
+      })
+      // A second finger makes it a pinch-zoom, as when drawing (below): the
+      // move is put back, the mode stays armed, the fingers move the slide.
+      v.addHandler('canvas-pinch', () => {
+        pressMoves = false
+        dropMoveDrag()
+      })
+      v.addHandler('canvas-drag-end', (ev: any) => {
+        if (!pressMoves) return
+        ev.preventDefaultAction = true
+        const drag = moveDragRef.current
+        if (!drag || !followMove(drag, ev.position)) {
+          dropMoveDrag()
+          return
+        }
+        cancelMoveFrame()
+        moveDragRef.current = null
+        const { keys, dx, dy } = drag
+        // Where the pointer let go, until the step is drawn again with them.
+        showMovedBy(keys, dx, dy)
+        const movedPins = (editStateRef.current?.pins ?? []).filter((p) => keys.includes(annotationKey('pin', p.id)))
+        setMoving(null)
+        onMoveAnnotationsRef.current?.(keys, dx, dy)
+        // The pin just placed also seeds the next step added: that goes along.
+        setPendingPin((prev) => (prev && movedPins.some((p) => p.x === prev.x && p.y === prev.y)
+          ? { x: prev.x + dx, y: prev.y + dy }
+          : prev))
       })
 
       v.addHandler('canvas-press', (ev: any) => {
@@ -1002,6 +1214,9 @@ export function useTourViewer({
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
         // A queued draft frame would add its overlay to the destroyed viewer.
         if (draftRafRef.current) { cancelAnimationFrame(draftRafRef.current); draftRafRef.current = 0 }
+        // So would a move under way: its pointer is gone with the viewer.
+        cancelMoveFrame()
+        moveDragRef.current = null
         v.destroy()
         // Null the ref so the next effect body and any concurrent
         // step/overlay effects don't operate on a destroyed viewer.
@@ -1060,11 +1275,39 @@ export function useTourViewer({
     // Nothing but the open group changed: show it on the step as drawn.
     const drawn = drawnRef.current
     if (drawn && deps.every((d, i) => d === drawn.deps[i]) && showOpenGroup(openGroup)) return
+    // Annotations moved and nothing else: place them where they now are (the
+    // drag left them there). Drawing the step again took seconds at a
+    // thousand pins and a thousand shapes (see showOpenGroup).
+    if (drawn && shownEdit && deps.slice(0, 4).every((d, i) => d === drawn.deps[i])) {
+      const moved = movedOnly({ pins: drawn.pins, shapes_l0: drawn.shapes }, shownEdit)
+      if (moved) {
+        showMovedBy(moved, 0, 0)
+        drawn.pins = shownEdit.pins
+        drawn.shapes = shownEdit.shapes_l0
+        drawn.deps = deps
+        if (showOpenGroup(openGroup)) return
+      }
+    }
     renderStepAnnotations(selectedStep, shownEdit, openGroup)
     if (drawnRef.current) drawnRef.current.deps = deps
     // Keyed on the annotations alone (all the canvas draws of the edit), so
     // typing a step's label or description doesn't redraw the step.
   }, [selectedStep, editingStep, osdGen, !!shownEdit, shownEdit?.pins, shownEdit?.shapes_l0, openGroupId])
+
+  // The move mode ends with what it moves (deleted, ungrouped, reloaded) and
+  // when another step is shown; Escape leaves it too.
+  useEffect(() => {
+    if (moving && (!shownEdit || expandKeys(shownEdit.pins, shownEdit.shapes_l0, moving).length === 0)) setMoving(null)
+  }, [moving, shownEdit])
+  useEffect(() => {
+    if (!moving) return
+    const onKey = (e: KeyboardEvent) => {
+      // Not the Escape of a field that used it, nor of an input method's.
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) setMoving(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [moving])
 
   // Manage the single draft overlay independently of the committed render
   // path. Runs on every draftShape mutation (at most once per animation
@@ -1185,6 +1428,8 @@ export function useTourViewer({
     setAddingPin,
     addingShape,
     setAddingShape,
+    moving,
+    setMoving,
     pendingPin,
     setPendingPin,
     draftShape,

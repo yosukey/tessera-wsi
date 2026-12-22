@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
 // The viewer's pending pin, settable per test, and the arguments the editor
 // last gave the viewer (its canvas callbacks).
 const pin = vi.hoisted(() => ({ current: null as null | { x: number; y: number }, set: vi.fn() }))
+const moving = vi.hoisted(() => ({ set: vi.fn() }))
 const viewerArgs = vi.hoisted(() => ({ current: null as null | Record<string, any> }))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
@@ -42,6 +43,8 @@ vi.mock('../hooks/useTourViewer', () => {
     setAddingPin: noop,
     addingShape: null,
     setAddingShape: noop,
+    moving: null,
+    setMoving: (...a: unknown[]) => moving.set(...a),
     cancelDraft: noop,
     jumpToStep: noop,
     rememberAppliedView: noop,
@@ -755,6 +758,54 @@ describe('AdminTourEditor annotations picked on the canvas', () => {
     expect([...viewerArgs.current!.hoverKeys].sort()).toEqual(['shape:s1', 'shape:s2'])
     fireEvent.mouseLeave(groupRow)
     expect(viewerArgs.current!.hoverKeys).toEqual([])
+  })
+})
+
+describe('AdminTourEditor annotations moved on the canvas', () => {
+  const line = {
+    id: 's1', kind: 'line' as const, x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+    points: [{ x: 0, y: 0 }, { x: 10, y: 20 }], smoothing: true, label: '', label_position: 'above' as const, z: 0, group_id: '',
+  }
+  const annotated = (): TourStep => ({
+    ...step(1, 1),
+    pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: '' }],
+    shapes_l0: [line],
+  })
+  async function openStep() {
+    api.adminGetTour.mockResolvedValue(detail(5, [annotated(), step(2, 2)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+  }
+
+  it('counts a move as an unsaved change, and saves the step with it', async () => {
+    await openStep()
+    api.adminUpdateStep.mockResolvedValue({ step: annotated(), revision: 2 })
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull()
+    act(() => { viewerArgs.current!.onMoveAnnotations(['shape:s1'], 100, -50) })
+    expect(screen.getByText(/Unsaved changes/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    const payload = api.adminUpdateStep.mock.calls[0][2]
+    expect(payload.shapes_l0).toEqual([{ ...line, x: 100, y: -50, points: [{ x: 100, y: -50 }, { x: 110, y: -30 }] }])
+    expect(payload.pins).toEqual(annotated().pins)
+  })
+
+  it('shows the edited step again before moving one of its annotations', async () => {
+    await openStep()
+    // Another step picked to look at.
+    fireEvent.click(screen.getByText('2. Step 2'))
+    expect(viewerArgs.current!.selectedStep.id).toBe(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Move #1' }))
+    expect(moving.set).toHaveBeenLastCalledWith(['pin:p1'])
+    expect(viewerArgs.current!.selectedStep.id).toBe(1)
+  })
+
+  it('leaves the move mode as the step is closed', async () => {
+    await openStep()
+    moving.set.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(moving.set).toHaveBeenCalledWith(null)
   })
 })
 

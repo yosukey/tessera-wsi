@@ -63,6 +63,7 @@ import { MAX_FREEHAND_POINTS, findOverCapShape, normalizeShape } from '../lib/to
 import { LAYER_PIN_BASE, nextPinZ } from '../lib/tourLayers'
 import { annotationKey, annotationNumbers, annotationRows, expandKeys, openGroupId } from '../lib/tourAnnotationList'
 import { addToGroup, normalizeGroups } from '../lib/tourGroups'
+import { moveAnnotations } from '../lib/tourMove'
 import { slidePixelSize } from '../lib/scalebar'
 import { FALLBACK_MPP, fovFromPhysical, fovToPhysical } from '../lib/tourStepView'
 import {
@@ -348,7 +349,19 @@ export default function AdminTourEditor() {
       }) : prev)
       setOpenAnnotationKey(annotationKey('shape', shape.id))
     },
+    onMoveAnnotations: (keys, dx, dy) => {
+      setEditState((prev) => prev ? {
+        ...prev,
+        ...moveAnnotations(prev.pins, prev.shapes_l0, new Set(keys), dx, dy),
+      } : prev)
+    },
   })
+  // A Move button of the open step's list. The slide may be showing another
+  // step (picked to look at): what is to be moved has to be on it.
+  function setMovingAnnotations(keys: readonly string[] | null) {
+    if (keys && editingStepId !== null) setSelectedStepId(editingStepId)
+    viewer.setMoving(keys)
+  }
 
   async function refresh(signal?: AbortSignal) {
     const d = await adminGetTour(tid, { signal })
@@ -451,6 +464,7 @@ export default function AdminTourEditor() {
     setStepConflict(null)
     viewer.setAddingPin(false)
     viewer.setAddingShape(null)
+    viewer.setMoving(null)
     viewer.cancelDraft()
     viewer.setPendingPin(null)
     setPendingPinShape(null)
@@ -714,6 +728,7 @@ export default function AdminTourEditor() {
     viewer.setPendingPin(null)
     viewer.setAddingPin(false)
     viewer.setAddingShape(null)
+    viewer.setMoving(null)
     viewer.cancelDraft()
     setPendingPinShape(null)
     setSelectedAnnotationKeys([])
@@ -1317,6 +1332,7 @@ export default function AdminTourEditor() {
           style={{
             width: '100%',
             height: '100%',
+            cursor: viewer.moving ? 'move' : undefined,
             ['--osd-filter' as any]: cssFilterString(imageAdjust),
           }}
         />
@@ -1430,6 +1446,8 @@ export default function AdminTourEditor() {
                     addingShape={viewer.addingShape}
                     setAddingShape={viewer.setAddingShape}
                     cancelDraft={viewer.cancelDraft}
+                    movingKeys={viewer.moving}
+                    setMovingKeys={setMovingAnnotations}
                     selectedKeys={selectedAnnotationKeys}
                     setSelectedKeys={setSelectedAnnotationKeys}
                     openKey={openAnnotationKey}

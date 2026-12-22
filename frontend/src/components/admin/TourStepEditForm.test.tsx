@@ -34,6 +34,8 @@ function formElement(props: Partial<React.ComponentProps<typeof TourStepEditForm
         addingShape={null}
         setAddingShape={() => {}}
         cancelDraft={() => {}}
+        movingKeys={null}
+        setMovingKeys={() => {}}
         selectedKeys={[]}
         setSelectedKeys={() => {}}
         openKey={null}

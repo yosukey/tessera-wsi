@@ -111,6 +111,8 @@ export default function TourStepEditForm({
   addingShape,
   setAddingShape,
   cancelDraft,
+  movingKeys,
+  setMovingKeys,
   selectedKeys,
   setSelectedKeys,
   openKey,
@@ -266,6 +268,8 @@ export default function TourStepEditForm({
           addingShape={addingShape}
           setAddingShape={setAddingShape}
           cancelDraft={cancelDraft}
+          movingKeys={movingKeys}
+          setMovingKeys={setMovingKeys}
           selectedKeys={selectedKeys}
           setSelectedKeys={setSelectedKeys}
           openKey={openKey}

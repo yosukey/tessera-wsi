@@ -39,6 +39,7 @@ function Harness({
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [openKey, setOpenKey] = useState<string | null>(initialOpen)
   const [drawIntoGroup, setDrawIntoGroup] = useState<string | null>(null)
+  const [movingKeys, setMovingKeys] = useState<readonly string[] | null>(null)
   return (
     <I18nProvider>
       <TourAnnotationList
@@ -52,6 +53,8 @@ function Harness({
         addingShape={liveTools ? toolShape : addingShape}
         setAddingShape={liveTools ? (k: ShapeKind | null) => { setToolShape(k); if (k) setToolPin(false) } : () => {}}
         cancelDraft={() => {}}
+        movingKeys={movingKeys}
+        setMovingKeys={(keys) => { setMovingKeys(keys); if (keys) { setToolPin(false); setToolShape(null) } }}
         selectedKeys={selectedKeys}
         setSelectedKeys={setSelectedKeys}
         openKey={openKey}
@@ -64,6 +67,7 @@ function Harness({
         onHoverKey={onHoverKey}
       />
       <span data-testid="tools">{`${toolPin}/${toolPinShape ?? '-'}/${toolShape ?? '-'}`}</span>
+      <span data-testid="moving">{movingKeys?.join(' ') ?? '-'}</span>
       <span data-testid="counts">{`${editState.pins.length}/${editState.shapes_l0.length}`}</span>
       <span data-testid="groups">
         {[...editState.pins, ...editState.shapes_l0].map((a) => `${a.id}=${a.group_id || '-'}`).join(' ')}
@@ -667,5 +671,69 @@ describe('TourAnnotationList colour codes not yet applied', () => {
     fireEvent.blur(box)
     expect(calls).toEqual([true, false])
     expect(screen.getByTestId('colors').textContent).toBe('#12ab34 red blue')
+  })
+})
+
+describe('TourAnnotationList Move buttons', () => {
+  const grouped: EditState = {
+    ...base,
+    pins: [pin('p1', 1_000_000, { label: 'Tumour' })],
+    shapes_l0: [shape('s1', 0, { group_id: 'g1', label: 'Margin' }), shape('s2', 1, { group_id: 'g1' })],
+  }
+  const button = (name: string) => screen.getByRole('button', { name })
+  // The Move buttons that are on (a pressed colour swatch is not one).
+  const pressed = () => screen.queryAllByRole('button', { pressed: true, name: /^Move/ })
+    .map((b) => b.getAttribute('aria-label') ?? b.textContent)
+  const moving = () => screen.getByTestId('moving').textContent
+  const hint = () => screen.queryByText(/Drag anywhere on the slide/)
+
+  it('arms one row at a time, without opening it, and says what to do on that row', () => {
+    render(<Harness />)
+    expect(hint()).toBeNull()
+    fireEvent.click(button('Move #3'))
+    expect(moving()).toBe('shape:s1')
+    expect(pressed()).toEqual(['Move #3'])
+    expect(rows()[2].contains(hint())).toBe(true)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    // Another row's takes over; the same one again calls it off.
+    fireEvent.click(button('Move #1'))
+    expect(moving()).toBe('pin:p2')
+    expect(pressed()).toEqual(['Move #1'])
+    fireEvent.click(button('Move #1'))
+    expect(moving()).toBe('-')
+    expect(hint()).toBeNull()
+  })
+
+  it('moves a group from its row, and one member from the member\'s', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    fireEvent.click(button('Move #2'))
+    expect(moving()).toBe('group:g1')
+    expect(pressed()).toEqual(['Move #2'])
+    fireEvent.click(button('Move #2-2'))
+    expect(moving()).toBe('shape:s1')
+    expect(pressed()).toEqual(['Move #2-2'])
+  })
+
+  it('moves the ticked rows together from the toolbar', () => {
+    render(<Harness initial={grouped} />)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #2' }))
+    const bar = screen.getByRole('toolbar')
+    fireEvent.click(within(bar).getByRole('button', { name: 'Move' }))
+    expect(moving()).toBe('pin:p1 group:g1')
+    expect(pressed()).toEqual(['Move'])
+    expect(bar.contains(hint())).toBe(true)
+    // A row no longer among them: the button is off, and starts over with the rest.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Move' }))
+    expect(moving()).toBe('group:g1')
+  })
+
+  it('drops an armed pin tool, with its marker choice', () => {
+    render(<Harness liveTools />)
+    fireEvent.click(screen.getByRole('button', { name: '➤ Arrow' }))
+    expect(screen.getByTestId('tools').textContent).toBe('true/arrow/-')
+    fireEvent.click(button('Move #1'))
+    expect(screen.getByTestId('tools').textContent).toBe('false/-/-')
   })
 })

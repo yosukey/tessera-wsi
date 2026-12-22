@@ -1727,7 +1727,7 @@ visibility toggles adopt the server's copy and ask for a retry.
 
 ### Verification steps
 1. Open `/admin/tours/:tourId` and click **Edit** on any step.
-2. Update `label`, `description_md`, `rotation_deg`, `fov_um_w/h`, `center_x/y`, add or remove entries in `pins`, and add a rectangle / circle / freehand / line / bracket annotation in `shapes_l0`.
+2. Update `label`, `description_md`, `rotation_deg`, `fov_um_w/h`, `center_x/y`, add or remove entries in `pins`, and add a rectangle / circle / freehand / line / bracket annotation in `shapes_l0`. Press **Move** on an annotation's row and drag anywhere on the slide: that annotation (a group's row: every member; the toolbar's **Move**: every ticked row) follows the drag, stays where it is let go, and the next drag pans again. **Esc**, or **Move** pressed again, calls it off.
 3. Click **Save** and confirm the updated fields appear in the admin list immediately.
 4. Open `/slides/:public_id/tours/:tour_public_id` and verify the right panel reflects updated label/description.
 5. Confirm Markdown rendering supports (the full allow-list — and what it
