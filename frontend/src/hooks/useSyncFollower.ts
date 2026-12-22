@@ -30,6 +30,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import OpenSeadragon from 'openseadragon'
 import { peekSyncSession } from '../lib/api'
+import { httpStatusOf } from '../lib/api/shared'
 import { isSyncPeekUnavailableError } from '../lib/api/sync'
 import { logger } from '../lib/logger'
 import { retryDelayMs } from '../lib/retryDelay'
@@ -109,7 +110,6 @@ export function useSyncFollower(
   // ``?sync=`` query — never reaches the current session's state.
   const connGenRef = useRef(0)
   const latestViewRef = useRef<ViewFrame | null>(null)
-  const animFinishCleanupRef = useRef<(() => void) | null>(null)
   const cursorOverlayRef = useRef<HTMLDivElement | null>(null)
   const lastCursorRef = useRef<CursorFrame | null>(null)
   // handleRemoteView is captured ONCE inside the SyncFollower closure (the
@@ -131,7 +131,8 @@ export function useSyncFollower(
   // peek the server could not answer right now (429, 5xx, no response) is
   // retried, PEEK_RETRIES times over about a minute; that, or any other
   // failure, ends as a distinct 'error' status (with a Retry button) so the UI
-  // can tell "no such session" apart from "the server was unreachable".
+  // can tell "no such session" apart from "the server was unreachable". A 401 /
+  // 403 is a refusal instead, and ends as 'unauthorized' / 'forbidden'.
   //
   // Keyed on the session (``[syncId, isFollower]``) — NOT on slidePublicId — so it
   // runs once per session. ViewerPage is not remounted when the slide id in
@@ -209,7 +210,11 @@ export function useSyncFollower(
     }).catch((err) => {
       if (cancelled) return
       logger.error('peek sync session failed', err)
-      setFollowerStatus('error')
+      // An expired app session (401) or an address the IP filter denies (403)
+      // answers every retry the same way: name the cause, as for a socket
+      // refused with 4401 / 4403, instead of offering Retry.
+      const status = httpStatusOf(err)
+      setFollowerStatus(status === 401 ? 'unauthorized' : status === 403 ? 'forbidden' : 'error')
     })
     return () => {
       cancelled = true
@@ -231,12 +236,11 @@ export function useSyncFollower(
 
   // Release everything the outgoing session holds: its socket (including a
   // 4503 retry timer — SyncFollower.close() clears it), the presenter-absence
-  // countdown, the pending animation-finish handler and the last view / cursor
-  // frames. Bumping connGenRef first fences off any callback still in flight
-  // from that socket. Runs from the session effect's cleanup, i.e. on a
-  // ``?sync=`` change or removal and on unmount. Refs and DOM only: the React
-  // state is reset by the next session's effect body (on unmount there is no
-  // next session to reset for).
+  // countdown and the last view / cursor frames. Bumping connGenRef first
+  // fences off any callback still in flight from that socket. Runs from the
+  // session effect's cleanup, i.e. on a ``?sync=`` change or removal and on
+  // unmount. Refs and DOM only: the React state is reset by the next session's
+  // effect body (on unmount there is no next session to reset for).
   function teardownFollowerSession() {
     connGenRef.current += 1
     if (graceTimerRef.current !== null) {
@@ -245,10 +249,6 @@ export function useSyncFollower(
     }
     try { followerSocketRef.current?.close() } catch { /* swallow */ }
     followerSocketRef.current = null
-    if (animFinishCleanupRef.current) {
-      try { animFinishCleanupRef.current() } catch { /* swallow */ }
-      animFinishCleanupRef.current = null
-    }
     // The old session's last view must not be replayed by ViewerPage's OSD
     // ``open`` handler for the new session, and its laser dot (image-pixel
     // coordinates from the old presenter) must not stay on screen.
@@ -270,17 +270,6 @@ export function useSyncFollower(
       // rotated frame fits the wrong region (b.x/b.y is the rotated corner).
       v.viewport.fitBounds(new OpenSeadragon.Rect(x, y, w, h, frame.bounds_deg || 0), immediately)
     } catch { /* swallow */ }
-    // Remove any previously registered animation-finish handler before
-    // adding a new one so rapid frames don't stack up handlers.
-    if (animFinishCleanupRef.current) {
-      animFinishCleanupRef.current()
-      animFinishCleanupRef.current = null
-    }
-    const handler = () => {
-      animFinishCleanupRef.current = null
-    }
-    v.addOnceHandler('animation-finish', handler)
-    animFinishCleanupRef.current = () => v.removeHandler('animation-finish', handler)
   }
 
   function handleRemoteView(frame: ViewFrame) {
@@ -504,8 +493,9 @@ export function useSyncFollower(
         // clear a countdown the server will not re-send.
         if (s === 'open') {
           clearPresenterAbsence()
-          // Admitted, so the slide is published: a ``slide_available`` sent
-          // while this socket was down is not lost on the banner.
+          // Admitted, so the slide was published a moment ago: a
+          // ``slide_available`` sent while this socket was down is not lost on
+          // the banner. One unpublished since is announced again right after.
           setFollowerSlideUnavailable(false)
         }
         setFollowerConnState(s)
