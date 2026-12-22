@@ -1992,6 +1992,43 @@ async def test_discovery_started_is_not_announced_after_the_room_ended(monkeypat
     assert "started" not in kinds, kinds
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["refused", "gate-error"])
+async def test_started_refused_after_a_snapshot_showed_the_room_withdraws_it(monkeypatch, fails):
+    """A snapshot sent while ``started`` is still in the gate can list the
+    room. When the gate then refuses the event (the slide was made link-only
+    in between, or the lookup failed) that index page must get an ``ended``:
+    the room no longer counts as shown, so its teardown would send none and
+    the banner would outlive the session."""
+    release = asyncio.Event()
+
+    async def slow_gate(event):
+        await release.wait()
+        if fails:
+            raise RuntimeError("db down")
+        return False
+
+    async def filt(sessions):  # ran before the slide was made link-only
+        return sessions
+
+    monkeypatch.setattr(_sync_room_module, "discovery_event_gate", slow_gate)
+    mgr = RoomManager()
+    sid = await mgr.create(slide_id=1, owner_user_id=1)
+    p, sub = FakeWS(), FakeWS()
+    await mgr.attach_presenter(sid, user_id=1, send=p.send, close=p.close)
+    await mgr.add_discovery_subscriber("s", sub.send, snapshot_filter=filt)
+    assert [s["sid"] for s in sub.sent[0]["sessions"]] == [sid]
+
+    release.set()
+    await _until(lambda: not mgr._bg_tasks)
+    assert sub.sent[1:] == [{"type": "ended", "sid": sid}]
+    # Only a verdict is worth telling the presenter about, not a failed lookup.
+    warned = any(m.get("code") == "unlisted_announced" for m in p.sent)
+    assert warned is not fails
+    # Withdrawn once: the teardown does not repeat it.
+    await mgr.end(sid)
+    assert sub.sent[1:] == [{"type": "ended", "sid": sid}]
+
+
 # ----- link-only slides: the snapshot follows the gate's verdict -------------
 
 async def test_snapshot_omits_a_room_the_gate_withheld_while_the_filter_ran(monkeypatch):

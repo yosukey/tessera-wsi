@@ -137,8 +137,6 @@ function fakeOsd() {
   return {
     calls,
     state,
-    addOnceHandler: () => {},
-    removeHandler: () => {},
     viewport: {
       getRotation: () => state.rotation,
       setRotation: (d: number, immediately?: boolean) => {
@@ -228,6 +226,19 @@ describe('peek retries, pointer hiding, slide notices and superseded ends', () =
     ;(api.peekSyncSession as any).mockRejectedValueOnce(new Error('boom'))
     const probe = mount('/slides/S1?sync=A')
     await waitFor(() => expect(probe.current.hook.followerStatus).toBe('error'))
+    expect(api.peekSyncSession).toHaveBeenCalledTimes(1)
+  })
+
+  // Retrying cannot help either: the app session expired, or the IP filter
+  // denies this address. Same overlays as for the socket's 4401 / 4403.
+  it.each([
+    [401, 'unauthorized'],
+    [403, 'forbidden'],
+  ])('a %i peek ends in the %s overlay', async (status, expected) => {
+    const api = await import('../lib/api')
+    ;(api.peekSyncSession as any).mockRejectedValueOnce(Object.assign(new Error('refused'), { status }))
+    const probe = mount('/slides/S1?sync=A')
+    await waitFor(() => expect(probe.current.hook.followerStatus).toBe(expected))
     expect(api.peekSyncSession).toHaveBeenCalledTimes(1)
   })
 

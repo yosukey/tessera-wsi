@@ -90,6 +90,14 @@ def _drain_until(ws, predicate, *, max_msgs: int = 10):
     raise AssertionError("predicate never matched within drain limit")
 
 
+def _frames_until_pong(ws) -> list:
+    """Every frame up to the reply to a ping: all that attaching sent."""
+    ws.send_json({"type": "ping"})
+    seen: list = []
+    _drain_until(ws, lambda m: seen.append(m) or m.get("type") == "pong")
+    return seen
+
+
 # ----------------------------------------------------- WS auth/route
 
 def test_ws_unknown_session_closes(client):
@@ -2479,6 +2487,65 @@ def test_mid_session_unpublish_reaches_both_ends(
         client.portal.call(sync_mod._refresh_room_slide, sid)
         assert _drain_until(fol, lambda m: m.get("code") == "slide_unavailable", max_msgs=20)
         assert _drain_until(pres, lambda m: m.get("code") == "slide_unpublished", max_msgs=20)
+
+
+def test_a_follower_seated_after_the_slide_was_unpublished_is_told(
+    client, admin_headers, admin_user, slide, db_session, monkeypatch
+):
+    """The join's publish check runs before the hello is awaited. When the
+    slide is unpublished in between, the re-check has already sent its one
+    notice by the time the follower is seated."""
+    import wsi_app.routers.sync as sync_mod
+
+    sid = _open_session(client, admin_headers, slide.id)
+    token = create_token(admin_user)
+    with client.websocket_connect(f"/api/sync/ws/{sid}?role=presenter") as pres:
+        pres.send_json({"type": "hello", "token": token})
+        _drain_until(pres, lambda m: m.get("type") == "attached")
+        read_hello = sync_mod._hello_with_timeout
+
+        async def unpublished_meanwhile(ws):
+            hello = await read_hello(ws)
+            slide.is_published = False
+            db_session.commit()
+            await sync_mod._refresh_room_slide(sid)
+            return hello
+
+        monkeypatch.setattr(sync_mod, "_hello_with_timeout", unpublished_meanwhile)
+        with client.websocket_connect(f"/api/sync/ws/{sid}?role=follower") as fol:
+            fol.send_json({"type": "hello", "name": "x"})
+            seen = _frames_until_pong(fol)
+        assert seen.count({"type": "notice", "code": "slide_unavailable"}) == 1, seen
+
+
+def test_a_follower_joining_a_republished_slide_is_not_told_it_is_unavailable(
+    client, admin_headers, admin_user, slide, db_session
+):
+    """The room hears that its slide is back only at the presenter's next
+    re-check, up to a minute later. A follower admitted before that (those
+    refused with 1013 meanwhile keep retrying) is on a published slide, and
+    the ones already watching need not wait for the re-check either."""
+    import wsi_app.routers.sync as sync_mod
+
+    sid = _open_session(client, admin_headers, slide.id)
+    token = create_token(admin_user)
+    with client.websocket_connect(f"/api/sync/ws/{sid}?role=presenter") as pres, \
+            client.websocket_connect(f"/api/sync/ws/{sid}?role=follower") as watching:
+        pres.send_json({"type": "hello", "token": token})
+        watching.send_json({"type": "hello", "name": "w"})
+        _drain_until(pres, lambda m: m.get("type") == "attached")
+        _drain_until(watching, lambda m: m.get("type") == "attached")
+        slide.is_published = False
+        db_session.commit()
+        client.portal.call(sync_mod._refresh_room_slide, sid)
+        _drain_until(watching, lambda m: m.get("code") == "slide_unavailable")
+        slide.is_published = True
+        db_session.commit()
+        with client.websocket_connect(f"/api/sync/ws/{sid}?role=follower") as fol:
+            fol.send_json({"type": "hello", "name": "x"})
+            seen = _frames_until_pong(fol)
+        assert "slide_unavailable" not in [m.get("code") for m in seen], seen
+        _drain_until(watching, lambda m: m.get("code") == "slide_available")
 
 
 def test_the_presenter_reauth_tick_runs_the_slide_recheck(

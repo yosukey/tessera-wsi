@@ -222,4 +222,23 @@ describe('DiscoverySocket in a hidden tab', () => {
     expect(events[events.length - 1]).toEqual({ type: 'snapshot', sessions: [] })
     d.close()
   })
+
+  it('a late frame of the dropped socket neither reports nor keeps the list up', () => {
+    let visibility = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility as DocumentVisibilityState)
+    const events: Array<{ type: string; sessions?: unknown[] }> = []
+    const d = new DiscoverySocket({ onEvent: (e) => events.push(e as never) })
+    const ws = last()
+    const frame = { data: JSON.stringify({ type: 'started', sid: 's', slide_id: 1, slide_public_id: 'p' }) }
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    ws.onmessage?.(frame)
+    expect(events).toEqual([])
+    vi.advanceTimersByTime(10_000)
+    expect(events).toEqual([{ type: 'snapshot', sessions: [] }])
+
+    d.close()
+    ws.onmessage?.(frame)
+    expect(events).toHaveLength(1)
+  })
 })

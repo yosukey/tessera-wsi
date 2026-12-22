@@ -1890,13 +1890,15 @@ class RoomManager:
             else:
                 was_shown = False
             if not listed:
-                if event.get("type") != "slide_changed" or not was_shown:
+                if not was_shown:
                     return
-                # The presenter moved a session the index pages show onto a
-                # slide they must not: take the banner down rather than leave
-                # it pointing at the previous slide. A later move back onto a
-                # listed slide re-adds it (the index page adds an unknown sid
-                # on ``slide_changed``).
+                # The index pages show a session they must not: the presenter
+                # moved it onto such a slide, or a snapshot listed it while its
+                # ``started`` was still in the gate. Take the banner down; with
+                # ``discovery_shown`` now False the teardown would not, and it
+                # would outlive the session. A later move back onto a listed
+                # slide re-adds it (the index page adds an unknown sid on
+                # ``slide_changed``).
                 event = {"type": "ended", "sid": sid}
                 if refused and room is not None:
                     self._warn_unlisted_announced(room)
