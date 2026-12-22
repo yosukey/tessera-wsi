@@ -1266,6 +1266,7 @@ class RoomManager:
                 if room.presenter is None and room.presenter_absent_notified
                 else None
             )
+            slide_unavailable = room.slide_unavailable
         if last_view is not None:
             await _safe_send(send, last_view)
         if last_cursor is not None:
@@ -1277,6 +1278,12 @@ class RoomManager:
                 "present": False,
                 "grace_seconds": int(round(remaining)),
             })
+        if slide_unavailable:
+            # Unpublished after this follower passed the join's publish check
+            # but before it was registered here, so it missed the notice, which
+            # refresh_slide_status sends only once. After the view: the client
+            # drops the notice on a view of another slide.
+            await _safe_send(send, {"type": "notice", "code": "slide_unavailable"})
         # Join goes through the debounce too: one client can join and leave a
         # room hundreds of times within the nginx upgrade burst, and an O(N)
         # audience frame per event would overflow the presenter's bounded
@@ -1890,13 +1897,15 @@ class RoomManager:
             else:
                 was_shown = False
             if not listed:
-                if event.get("type") != "slide_changed" or not was_shown:
+                if not was_shown:
                     return
-                # The presenter moved a session the index pages show onto a
-                # slide they must not: take the banner down rather than leave
-                # it pointing at the previous slide. A later move back onto a
-                # listed slide re-adds it (the index page adds an unknown sid
-                # on ``slide_changed``).
+                # The index pages show a session they must not: the presenter
+                # moved it onto such a slide, or a snapshot listed it while its
+                # ``started`` was still in the gate. Take the banner down; with
+                # ``discovery_shown`` now False the teardown would not, and it
+                # would outlive the session. A later move back onto a listed
+                # slide re-adds it (the index page adds an unknown sid on
+                # ``slide_changed``).
                 event = {"type": "ended", "sid": sid}
                 if refused and room is not None:
                     self._warn_unlisted_announced(room)

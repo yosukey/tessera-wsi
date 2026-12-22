@@ -1992,6 +1992,43 @@ async def test_discovery_started_is_not_announced_after_the_room_ended(monkeypat
     assert "started" not in kinds, kinds
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["refused", "gate-error"])
+async def test_started_refused_after_a_snapshot_showed_the_room_withdraws_it(monkeypatch, fails):
+    """A snapshot sent while ``started`` is still in the gate can list the
+    room. When the gate then refuses the event (the slide was made link-only
+    in between, or the lookup failed) that index page must get an ``ended``:
+    the room no longer counts as shown, so its teardown would send none and
+    the banner would outlive the session."""
+    release = asyncio.Event()
+
+    async def slow_gate(event):
+        await release.wait()
+        if fails:
+            raise RuntimeError("db down")
+        return False
+
+    async def filt(sessions):  # ran before the slide was made link-only
+        return sessions
+
+    monkeypatch.setattr(_sync_room_module, "discovery_event_gate", slow_gate)
+    mgr = RoomManager()
+    sid = await mgr.create(slide_id=1, owner_user_id=1)
+    p, sub = FakeWS(), FakeWS()
+    await mgr.attach_presenter(sid, user_id=1, send=p.send, close=p.close)
+    await mgr.add_discovery_subscriber("s", sub.send, snapshot_filter=filt)
+    assert [s["sid"] for s in sub.sent[0]["sessions"]] == [sid]
+
+    release.set()
+    await _until(lambda: not mgr._bg_tasks)
+    assert sub.sent[1:] == [{"type": "ended", "sid": sid}]
+    # Only a verdict is worth telling the presenter about, not a failed lookup.
+    warned = any(m.get("code") == "unlisted_announced" for m in p.sent)
+    assert warned is not fails
+    # Withdrawn once: the teardown does not repeat it.
+    await mgr.end(sid)
+    assert sub.sent[1:] == [{"type": "ended", "sid": sid}]
+
+
 # ----- link-only slides: the snapshot follows the gate's verdict -------------
 
 async def test_snapshot_omits_a_room_the_gate_withheld_while_the_filter_ran(monkeypatch):
@@ -2402,6 +2439,32 @@ async def test_refresh_slide_status_ignores_a_room_that_moved_on():
                               send=f.send, close=f.close)
     await mgr.refresh_slide_status(sid, 8, published=False, listed=False)
     assert f.sent == [] and mgr.get(sid).slide_unavailable is False
+
+
+async def test_follower_joining_an_unpublished_slide_gets_the_notice():
+    """The publish check runs before the follower's hello is read, so the
+    slide can be unpublished (and the notice sent) between the two. The
+    follower seated afterwards missed it and must be sent it on attach."""
+    mgr = RoomManager()
+    sid = await mgr.create(slide_id=7, owner_user_id=1)
+    p = FakeWS()
+    await mgr.attach_presenter(sid, user_id=1, send=p.send, close=p.close)
+    await mgr.broadcast_view(sid, {"type": "view", "slide_id": 7})
+
+    async def join() -> FakeWS:
+        ws = FakeWS()
+        await mgr.attach_follower(sid, ip="1", ua="", name=None, hostname=None,
+                                  send=ws.send, close=ws.close)
+        return ws
+
+    await mgr.refresh_slide_status(sid, 7, published=False, listed=False)
+    # After the view: a view of another slide clears the client's banner.
+    during = await join()
+    assert during.types_sent() == ["view", "notice"]
+    assert during.sent[-1] == {"type": "notice", "code": "slide_unavailable"}
+
+    await mgr.refresh_slide_status(sid, 7, published=True, listed=True)
+    assert (await join()).types_sent() == ["view"]
 
 
 async def test_late_hello_fills_in_an_anonymous_follower_once():
