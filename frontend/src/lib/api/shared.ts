@@ -378,8 +378,9 @@ export async function adminSend<T = any>(
   body: FormData | object | undefined,
   fallback: string,
   headers?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const r = await adminFetch(url, fallback, { method, body, headers })
+  const r = await adminFetch(url, fallback, { method, body, headers, signal })
   return r.json() as Promise<T>
 }
 

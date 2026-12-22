@@ -39,9 +39,11 @@ interface Props {
   // a hint instead of pretending the insert succeeded.
   onInsertMarkdown: (md: string) => boolean
   editorOpen: boolean
+  // The open step is being saved: nothing can be inserted into it.
+  insertLocked?: boolean
 }
 
-export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAssets, maxBytes, onInsertMarkdown, editorOpen }: Props) {
+export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAssets, maxBytes, onInsertMarkdown, editorOpen, insertLocked = false }: Props) {
   const { t } = useI18n()
   const [collapsed, toggleCollapsed] = useCollapsedPanel('assets')
   const bodyId = React.useId()
@@ -200,7 +202,7 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
               <div style={{ display: 'grid', gap: 6 }}>
                 <button
                   onClick={() => insert(`![${a.name}](${a.url})`)}
-                  disabled={!editorOpen}
+                  disabled={!editorOpen || insertLocked}
                   title={editorOpen ? undefined : t('adminTour.selectStepToInsertAsset')}
                 >
                   {t('adminTour.insert')}

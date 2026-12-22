@@ -12,7 +12,7 @@ import TourStepEditForm from '../components/admin/TourStepEditForm'
 import TourEditSaveBar from '../components/admin/TourEditSaveBar'
 import TourMetadataModal from '../components/admin/TourMetadataModal'
 import { ColorDraftContext } from '../components/admin/colorDraft'
-import { LinkButton, VisibilitySelect } from '../components/ui'
+import { LinkButton, VisibilitySelect, LockFieldset } from '../components/ui'
 import { Visibility, VisibilityError, applyVisibility, visibilityOf } from '../lib/visibility'
 import { apiErrorMessage } from '../lib/admin/apiError'
 import { useTourViewer } from '../hooks/useTourViewer'
@@ -64,6 +64,7 @@ import { LAYER_PIN_BASE, nextPinZ } from '../lib/tourLayers'
 import { annotationKey, annotationNumbers, annotationRows, expandKeys, openGroupId } from '../lib/tourAnnotationList'
 import { addToGroup, normalizeGroups } from '../lib/tourGroups'
 import { moveAnnotations } from '../lib/tourMove'
+import { TimedOutError, withTimeout } from '../lib/withTimeout'
 import { slidePixelSize } from '../lib/scalebar'
 import { FALLBACK_MPP, fovFromPhysical, fovToPhysical } from '../lib/tourStepView'
 import {
@@ -83,6 +84,10 @@ import {
 function isSaveShortcut(e: KeyboardEvent): boolean {
   return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's'
 }
+
+// The longest a step save, with the reload after it, may take: the editor is
+// locked meanwhile, and a connection gone silent must not keep it so.
+const STEP_SAVE_TIMEOUT_MS = 60_000
 
 export default function AdminTourEditor() {
   const { t } = useI18n()
@@ -154,21 +159,24 @@ export default function AdminTourEditor() {
   // others: two out at once would refuse the second as "changed elsewhere".
   const tourWriteBusy = stepBusy || visBusy || titleSaving || deleteTourRequest.busy
   // Snapshot of the editor state that matches what is saved: taken on
-  // startEdit, and replaced by the submitted state when a save lands while
-  // newer edits are still open (see saveEdit). Used to detect unsaved changes
+  // startEdit, and replaced by the submitted state when a save lands but the
+  // step stays open (see saveEdit). Used to detect unsaved changes
   // and confirm before discarding them. JSON-stringified once (instead of a
   // structural compare every render) and fed into the `stepDirty` memo below,
   // which drives confirmDiscardStepIfDirty (Cancel, switching to edit another
   // step) and, through isDirty, confirmDiscardIfDirty (the dashboard link),
   // Back / Forward and the beforeunload guard.
   const [editBaseline, setEditBaseline] = useState<string | null>(null)
-  // Id of the step whose save request is in flight, or null. Disables that
-  // editor's Save button and every other step's Edit button until the
-  // response lands, so one save at a time is outstanding and the editor
-  // can't be retargeted underneath it.
+  // Id of the step whose save request is in flight, or null. Until its answer
+  // has been applied nothing of the steps can be edited: not the open one (its
+  // form, its Save and Cancel, its annotations on the slide), which the answer
+  // closes, nor the list. Looking around (pan, zoom, another step) goes on.
   const [savingStepId, setSavingStepId] = useState<number | null>(null)
-  // Live mirrors for saveEdit's continuation, which otherwise only sees the
-  // state captured when the save started. Layout effects so they are current
+  const stepSaving = savingStepId !== null
+  // The writes to the step list wait for that and for each other.
+  const stepListLocked = tourWriteBusy || stepSaving
+  // Live mirrors for the continuations of requests, which otherwise only see
+  // the state captured when they started. Layout effects so they are current
   // before any network callback can run after a commit.
   const editStateRef = useRef<EditState | null>(null)
   const editingStepIdRef = useRef<number | null>(null)
@@ -210,9 +218,6 @@ export default function AdminTourEditor() {
       return next
     })
   }, [])
-  // Live mirror for saveEdit's continuation (see editStateRef).
-  const colorDraftsRef = useRef(colorDrafts)
-  useLayoutEffect(() => { colorDraftsRef.current = colorDrafts }, [colorDrafts])
 
   // Unsaved-changes guard, per source: an open step editor that diverges from
   // its saved baseline (or holds a colour code not yet applied), the inline
@@ -318,7 +323,7 @@ export default function AdminTourEditor() {
     highlightKeys: highlightedAnnotationKeys,
     openGroupId: openAnnotationGroup,
     hoverKeys: hoveredAnnotationKeys,
-    onPickAnnotation: pickAnnotation,
+    onPickAnnotation: stepSaving ? undefined : pickAnnotation,
     onAddPin: (x, y) => {
       const id = makePinId()
       const group = drawIntoGroupRef.current ?? ''
@@ -389,9 +394,9 @@ export default function AdminTourEditor() {
   // message for "saved, but reloading failed" — never reported as the write
   // failing (which would invite a needless retry) nor left as an unhandled
   // rejection.
-  async function reloadAfterWrite(): Promise<string | null> {
+  async function reloadAfterWrite(signal?: AbortSignal): Promise<string | null> {
     try {
-      await refresh()
+      await refresh(signal)
       return null
     } catch (err) {
       return apiErrorMessage(err, t) || t('adminTour.loadFailed')
@@ -452,9 +457,17 @@ export default function AdminTourEditor() {
     if (slide) setImageAdjust(imageAdjustFromSlide(slide))
   }, [slide?.id])
 
-  // Tear down the step editor and every canvas drawing mode in one place so
-  // save / cancel / delete can't leave the viewer armed for pin or shape
-  // placement (which would otherwise bleed into the next step edited).
+  // Leave every canvas editing mode, so that the viewer is not left armed as the
+  // step is saved, closed or opened (which would bleed into the next one edited).
+  function disarmCanvas() {
+    viewer.setAddingPin(false)
+    viewer.setAddingShape(null)
+    viewer.setMoving(null)
+    viewer.cancelDraft()
+    setPendingPinShape(null)
+  }
+
+  // Tear down the step editor in one place, for save / cancel / delete.
   function resetEditorState() {
     setEditingStepId(null)
     setEditState(null)
@@ -462,12 +475,8 @@ export default function AdminTourEditor() {
     setDrawIntoGroupId(null)
     setEditRevision(null)
     setStepConflict(null)
-    viewer.setAddingPin(false)
-    viewer.setAddingShape(null)
-    viewer.setMoving(null)
-    viewer.cancelDraft()
+    disarmCanvas()
     viewer.setPendingPin(null)
-    setPendingPinShape(null)
     setSelectedAnnotationKeys([])
     setOpenAnnotationKey(null)
     setHoverAnnotationKey(null)
@@ -557,7 +566,7 @@ export default function AdminTourEditor() {
   }
 
   async function addStepFromCurrentView() {
-    if (!tour || !slide || tourWriteBusy) return
+    if (!tour || !slide || stepListLocked) return
     setMsg('')
     const view = viewer.captureCurrentView()
     if (!view) return
@@ -617,7 +626,7 @@ export default function AdminTourEditor() {
   }
 
   async function duplicateStep(step: Step) {
-    if (tourWriteBusy) return
+    if (stepListLocked) return
     setMsg('')
     setStepBusy(true)
     const selectedAtClick = selectedStepId
@@ -679,7 +688,7 @@ export default function AdminTourEditor() {
     // loaded (refresh() sets the steps a moment before it); and a save in
     // flight must land before the editor is retargeted (see saveEdit). The
     // Edit buttons are disabled in both cases; this is the backstop.
-    if (!slide || savingStepId !== null) return
+    if (!slide || stepSaving) return
     // Switching into another step's editor would silently replace the current
     // editState; warn first if the open editor has unsaved changes. Re-opening
     // the same step is a no-op refresh, so skip the prompt for it.
@@ -726,11 +735,7 @@ export default function AdminTourEditor() {
     setEditRevision(step.revision ?? null)
     setStepConflict(null)
     viewer.setPendingPin(null)
-    viewer.setAddingPin(false)
-    viewer.setAddingShape(null)
-    viewer.setMoving(null)
-    viewer.cancelDraft()
-    setPendingPinShape(null)
+    disarmCanvas()
     setSelectedAnnotationKeys([])
     setOpenAnnotationKey(null)
     setHoverAnnotationKey(null)
@@ -740,7 +745,12 @@ export default function AdminTourEditor() {
   // `expectedRevision` defaults to the revision the editor holds; "Overwrite
   // with mine" passes the server's current one from the conflict instead.
   async function saveEdit(stepId: number, expectedRevision: number | null = editRevision) {
-    if (!editState || savingStepId !== null) return
+    if (!editState || stepSaving) return
+    // An annotation still being drawn or moved is not in the state yet.
+    if (viewer.isDragging()) {
+      setMsg(t('adminTour.finishDragFirst'))
+      return
+    }
     setMsg('')
     // A step needs a label to be saved from here (the server refuses a blank
     // one too). Steps created or restored without one stay as they are until
@@ -818,27 +828,34 @@ export default function AdminTourEditor() {
     if (cxStr !== '' && Number.isFinite(cx)) payload.center_x = cx
     if (cyStr !== '' && Number.isFinite(cy)) payload.center_y = cy
 
-    // The exact editor state this request persists. The fields stay editable
-    // while it is in flight, so the response must not blindly close the
-    // editor: that would discard anything typed (or drawn) after Save was
-    // clicked, under a success message.
+    // The editor state this request persists. The editor is locked from here
+    // until the answer has been applied (see savingStepId), so it shows the same
+    // then.
     const submitted = JSON.stringify(editState)
+    disarmCanvas()
     setSavingStepId(stepId)
+    const deadline = Date.now() + STEP_SAVE_TIMEOUT_MS
     let result: StepSaveResult
     try {
-      const saved = await adminUpdateStep(tid, stepId, payload, expectedRevision)
+      const saved = await withTimeout(STEP_SAVE_TIMEOUT_MS, (signal) =>
+        adminUpdateStep(tid, stepId, payload, expectedRevision, signal))
       // Fold the saved copy in first, so the list is right even if the
       // reload below fails.
       setSteps((prev) => mergeStep(prev, saved.step))
       // The update is persisted from here on, so a failed reload is reported
       // as such — not as a failed save, which would invite a needless retry.
-      const reloadError = await reloadAfterWrite()
+      const reloadError = await withTimeout(deadline - Date.now(), reloadAfterWrite)
+        .catch(() => t('common.networkError'))
       result = { kind: 'saved', revision: saved.revision, reloadError }
     } catch (err) {
       const server = stepConflictOf(err)
       if (!server) {
         setSavingStepId(null)
-        setMsg(apiErrorMessage(err, t) || t('adminTour.stepUpdateFailed'))
+        // Given up on, the save may still have landed. The next one then expects
+        // too old a revision, and is offered the choices of a conflict.
+        setMsg(err instanceof TimedOutError
+          ? t('adminTour.stepSaveTimedOut', { seconds: STEP_SAVE_TIMEOUT_MS / 1000 })
+          : apiErrorMessage(err, t) || t('adminTour.stepUpdateFailed'))
         return
       }
       // Changed elsewhere since this editor loaded it: nothing was saved.
@@ -848,17 +865,12 @@ export default function AdminTourEditor() {
     }
     setSavingStepId(null)
 
-    // What the editor does next depends on whether it still shows what was
-    // sent (refs: this continuation only captured the state at Save time).
-    const live = {
-      stepId: editingStepIdRef.current,
-      state: editStateRef.current ? JSON.stringify(editStateRef.current) : null,
-      unapplied: colorDraftsRef.current.size > 0 || viewer.isDraggingMove(),
-    }
-    const outcome = resolveStepSave(stepId, submitted, live, result)
+    // A ref: the reload may have found the step deleted elsewhere, and closed it.
+    const open = editingStepIdRef.current === stepId
+    const outcome = resolveStepSave(open, submitted, result)
     if (outcome.close) {
       resetEditorState()
-    } else if (live.stepId === stepId) {
+    } else if (open) {
       if (outcome.baseline !== null) setEditBaseline(outcome.baseline)
       if (outcome.revision !== null) setEditRevision(outcome.revision)
       setStepConflict(outcome.conflict)
@@ -1011,7 +1023,7 @@ export default function AdminTourEditor() {
     // click before the first reorder lands would compute from stale order and
     // clobber it. Share the create-step guard: add / duplicate also compute
     // positions from the same snapshot.
-    if (tourWriteBusy) return
+    if (stepListLocked) return
     const idx = sortedSteps.findIndex((st) => st.id === stepId)
     const target = idx + direction
     if (idx < 0 || target < 0 || target >= sortedSteps.length) return
@@ -1035,7 +1047,7 @@ export default function AdminTourEditor() {
   }
 
   async function delStep(stepId: number) {
-    if (tourWriteBusy || !confirm(t('adminTour.deleteStepConfirm'))) return
+    if (stepListLocked || !confirm(t('adminTour.deleteStepConfirm'))) return
     setMsg('')
     let revision: number
     setStepBusy(true)
@@ -1155,7 +1167,7 @@ export default function AdminTourEditor() {
   }
 
   async function deleteTour() {
-    if (tourWriteBusy || savingStepId !== null) return
+    if (stepListLocked) return
     // Surface impact: deleting a tour cascades to all steps and removes the
     // on-disk asset directory (admin_tours.py:admin_delete_tour). Show those
     // counts in the confirm so a slip on the delete button can't silently
@@ -1177,7 +1189,7 @@ export default function AdminTourEditor() {
   }
 
   function insertMarkdownToEditor(md: string): boolean {
-    if (!editState) return false
+    if (!editState || stepSaving) return false
     const curr = editState.description_md || ''
     const joiner = curr && !curr.endsWith('\n') ? '\n\n' : ''
     setEditState({ ...editState, description_md: `${curr}${joiner}${md}` })
@@ -1286,7 +1298,7 @@ export default function AdminTourEditor() {
                 {tour.is_published ? t('adminTour.previewTour') : t('adminTour.previewTourDraft')}
               </LinkButton>
             )}
-            <button onClick={deleteTour} disabled={!tour || tourWriteBusy || savingStepId !== null}>{t('adminTour.deleteTour')}</button>
+            <button onClick={deleteTour} disabled={!tour || stepListLocked}>{t('adminTour.deleteTour')}</button>
             {tour?.is_published && tour?.slide_public_id && tour?.public_id && (() => {
               // 1-based position of the selected step within the ordered list,
               // or 0 when no step is selected (→ plain tour URL). Step 1 also
@@ -1373,7 +1385,7 @@ export default function AdminTourEditor() {
         <div style={{ padding: 12, borderBottom: '1px solid var(--color-border)' }}>
           <div style={{ fontSize: 12, opacity: 0.8 }}>{t('adminTour.slideId', { id: tour?.slide_id || '' })}</div>
           <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-            <button onClick={addStepFromCurrentView} disabled={tourWriteBusy}>{selectedStepId ? t('adminTour.insertAfterSelected') : t('adminTour.addStepFromView')}</button>
+            <button onClick={addStepFromCurrentView} disabled={stepListLocked}>{selectedStepId ? t('adminTour.insertAfterSelected') : t('adminTour.addStepFromView')}</button>
           </div>
           {selected && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.85 }}>{t('adminTour.selectedStep', { order: selected.order, label: selected.label || t('adminTour.untitledItem') })}</div>}
           {viewer.pendingPin && <div style={{ fontSize: 12, marginTop: 6 }}>{t('adminTour.pinSelected', { x: viewer.pendingPin.x.toFixed(0), y: viewer.pendingPin.y.toFixed(0) })}</div>}
@@ -1393,6 +1405,7 @@ export default function AdminTourEditor() {
             maxBytes={assetMaxBytes}
             onInsertMarkdown={insertMarkdownToEditor}
             editorOpen={editState !== null}
+            insertLocked={stepSaving}
           />
 
           <h3 style={{ marginTop: 18 }}>{t('adminTour.stepsTitle')}</h3>
@@ -1421,48 +1434,50 @@ export default function AdminTourEditor() {
                   fontWeight: compact ? 600 : 800,
                   ...(compact ? { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } : {}),
                 }} title={compact ? `${s.order}. ${s.label}` : undefined}>{s.order}. {s.label}</div>
-                <button style={{ marginLeft: 'auto' }} onClick={(e) => { e.stopPropagation(); moveStep(s.id, -1) }} disabled={tourWriteBusy || idx === 0}>↑</button>
-                <button onClick={(e) => { e.stopPropagation(); moveStep(s.id, 1) }} disabled={tourWriteBusy || idx === sortedSteps.length - 1}>↓</button>
-                <button onClick={(e) => { e.stopPropagation(); duplicateStep(s) }} disabled={tourWriteBusy}>{t('adminTour.duplicate')}</button>
+                <button style={{ marginLeft: 'auto' }} onClick={(e) => { e.stopPropagation(); moveStep(s.id, -1) }} disabled={stepListLocked || idx === 0}>↑</button>
+                <button onClick={(e) => { e.stopPropagation(); moveStep(s.id, 1) }} disabled={stepListLocked || idx === sortedSteps.length - 1}>↓</button>
+                <button onClick={(e) => { e.stopPropagation(); duplicateStep(s) }} disabled={stepListLocked}>{t('adminTour.duplicate')}</button>
                 {/* The inline editor already carries Save/Cancel; re-showing
                     Edit for the open step only invites a silent re-init that
                     discards in-progress changes. */}
                 {editingStepId !== s.id && (
-                  <button data-step-edit={s.id} onClick={(e) => { e.stopPropagation(); startEdit(s) }} disabled={!slide || savingStepId !== null}>{t('adminTour.edit')}</button>
+                  <button data-step-edit={s.id} onClick={(e) => { e.stopPropagation(); startEdit(s) }} disabled={!slide || stepSaving}>{t('adminTour.edit')}</button>
                 )}
-                <button onClick={(e) => { e.stopPropagation(); delStep(s.id) }} disabled={tourWriteBusy || savingStepId === s.id}>{t('adminTour.delete')}</button>
+                <button onClick={(e) => { e.stopPropagation(); delStep(s.id) }} disabled={stepListLocked}>{t('adminTour.delete')}</button>
               </div>
 
               {compact ? null : editingStepId === s.id && editState ? (
                 <ColorDraftContext.Provider value={reportColorDraft}>
-                  <TourStepEditForm
-                    editState={editState}
-                    setEditState={setEditState}
-                    hasNext={nextStepAfter(s.id) !== null}
-                    addingPin={viewer.addingPin}
-                    setAddingPin={viewer.setAddingPin}
-                    pendingPinShape={pendingPinShape}
-                    setPendingPinShape={setPendingPinShape}
-                    addingShape={viewer.addingShape}
-                    setAddingShape={viewer.setAddingShape}
-                    cancelDraft={viewer.cancelDraft}
-                    movingKeys={viewer.moving}
-                    setMovingKeys={setMovingAnnotations}
-                    selectedKeys={selectedAnnotationKeys}
-                    setSelectedKeys={setSelectedAnnotationKeys}
-                    openKey={openAnnotationKey}
-                    setOpenKey={setOpenAnnotationKey}
-                    onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
-                    drawIntoGroup={drawIntoGroupId}
-                    onHoverKey={setHoverAnnotationKey}
-                    revealNonce={annotationReveal}
-                    setDrawIntoGroup={setDrawIntoGroupId}
-                    pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
-                    lengthEstimated={!!slide && !slidePixelSize(slide)}
-                    onApplyCurrentView={applyCurrentViewToEdit}
-                    labelInputRef={stepLabelInputRef}
-                    fovEstimated={!!slide && !slidePixelSize(slide)}
-                  />
+                  <LockFieldset locked={stepSaving}>
+                    <TourStepEditForm
+                      editState={editState}
+                      setEditState={setEditState}
+                      hasNext={nextStepAfter(s.id) !== null}
+                      addingPin={viewer.addingPin}
+                      setAddingPin={viewer.setAddingPin}
+                      pendingPinShape={pendingPinShape}
+                      setPendingPinShape={setPendingPinShape}
+                      addingShape={viewer.addingShape}
+                      setAddingShape={viewer.setAddingShape}
+                      cancelDraft={viewer.cancelDraft}
+                      movingKeys={viewer.moving}
+                      setMovingKeys={setMovingAnnotations}
+                      selectedKeys={selectedAnnotationKeys}
+                      setSelectedKeys={setSelectedAnnotationKeys}
+                      openKey={openAnnotationKey}
+                      setOpenKey={setOpenAnnotationKey}
+                      onCopyToNext={(keys) => { void copyAnnotationsToNextStep(keys) }}
+                      drawIntoGroup={drawIntoGroupId}
+                      onHoverKey={setHoverAnnotationKey}
+                      revealNonce={annotationReveal}
+                      setDrawIntoGroup={setDrawIntoGroupId}
+                      pixelSize={(slide && slidePixelSize(slide)) || { x: FALLBACK_MPP, y: FALLBACK_MPP }}
+                      lengthEstimated={!!slide && !slidePixelSize(slide)}
+                      onApplyCurrentView={applyCurrentViewToEdit}
+                      labelInputRef={stepLabelInputRef}
+                      fovEstimated={!!slide && !slidePixelSize(slide)}
+                    />
+                  </LockFieldset>
                 </ColorDraftContext.Provider>
               ) : (
                 <>
@@ -1487,7 +1502,7 @@ export default function AdminTourEditor() {
           <TourEditSaveBar
             stepName={`${editingStep.order}. ${editState.label.trim() || editingStep.label || t('adminTour.untitledItem')}`}
             dirty={stepDirty}
-            saving={savingStepId === editingStep.id}
+            saving={stepSaving}
             conflict={stepConflict !== null && stepConflict.id === editingStep.id}
             onJump={() => editingCardRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })}
             onSave={saveOpenStep}

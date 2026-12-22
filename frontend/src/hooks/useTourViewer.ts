@@ -189,6 +189,8 @@ export function useTourViewer({
     rotation: number
   } | null>(null)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
+  // Whether the press has been dragged since: a shape is being drawn.
+  const drawingRef = useRef(false)
   // Latest pointer position of a rect/circle drag, read by the per-frame
   // draft render.
   const dragCurRef = useRef<{ x: number; y: number } | null>(null)
@@ -368,10 +370,10 @@ export function useTourViewer({
     return movingRef.current && state ? expandKeys(state.pins, state.shapes_l0, movingRef.current) : []
   }
 
-  // Whether a drag is moving annotations right now: an edit that the edit state
-  // does not show until the drag ends.
-  function isDraggingMove(): boolean {
-    return moveDragRef.current?.active === true
+  // Whether a drag is moving or drawing an annotation right now: an edit that the
+  // edit state does not show until the drag ends.
+  function isDragging(): boolean {
+    return moveDragRef.current?.active === true || drawingRef.current
   }
 
   // Forget the drag under way in the move mode, its annotations put back.
@@ -439,6 +441,7 @@ export function useTourViewer({
   // Drop any in-progress drag: its refs, the queued draft frame (which would
   // otherwise re-set the draft after this clears it) and the draft itself.
   function resetDrag() {
+    drawingRef.current = false
     if (draftRafRef.current) {
       cancelAnimationFrame(draftRafRef.current)
       draftRafRef.current = 0
@@ -937,7 +940,7 @@ export function useTourViewer({
       v.addHandler('canvas-pinch', () => { gestureMoved = true })
       // Whether a move is under way by another kind of pointer than `type`: a
       // palm resting on the screen is no part of the pen's drag.
-      const moveIsOfAnother = (type: string) => isDraggingMove() && moveDragRef.current?.pointer !== type
+      const moveIsOfAnother = (type: string) => moveDragRef.current?.active === true && moveDragRef.current.pointer !== type
       // canvas-press only fires for the first contact and canvas-pinch only
       // once the fingers move, so a two-finger tap is caught at the second
       // pointer's own pointerdown (capture phase on the container, so it is
@@ -1072,6 +1075,7 @@ export function useTourViewer({
         const viewportPoint = v.viewport.pointFromPixel(ev.position)
         const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
         dragStartRef.current = { x: imgPoint.x, y: imgPoint.y }
+        drawingRef.current = false
         dragCurRef.current = null
         dragSnapRef.current = shiftHeld(ev)
         freehandRef.current = kind === 'freehand'
@@ -1083,6 +1087,7 @@ export function useTourViewer({
       v.addHandler('canvas-drag', (ev: any) => {
         const kind = addingShapeRef.current
         if (!kind || !dragStartRef.current) return
+        drawingRef.current = true
         const viewportPoint = v.viewport.pointFromPixel(ev.position)
         const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
         if (kind === 'freehand') {
@@ -1467,7 +1472,7 @@ export function useTourViewer({
     setAddingShape,
     moving,
     setMoving,
-    isDraggingMove,
+    isDragging,
     pendingPin,
     setPendingPin,
     draftShape,

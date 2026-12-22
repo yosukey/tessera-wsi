@@ -81,8 +81,7 @@ export type StepSaveResult =
   | { kind: 'conflict'; server: Step }
 
 export type StepSaveResolution = {
-  // Close the editor: the save landed and the editor still shows exactly what
-  // it sent.
+  // Close the editor: the save landed, and the list shows it.
   close: boolean
   // For an editor that stays open on the saved step: the new baseline (JSON of
   // the editor state the server now holds) and the revision its next save must
@@ -96,47 +95,36 @@ export type StepSaveResolution = {
 }
 
 // Decide what a finished step save does to the editor. `submitted` is the
-// JSON of the editor state the request carried; `live` is the editor as it is
-// now — the fields stay editable while a save is in flight, so it may hold
-// newer edits (`unapplied`: a colour code typed and not yet applied, or
-// annotations being dragged elsewhere, which the state doesn't show), or have
-// been cancelled (stepId null).
-export function resolveStepSave(
-  stepId: number,
-  submitted: string,
-  live: { stepId: number | null; state: string | null; unapplied?: boolean },
-  result: StepSaveResult,
-): StepSaveResolution {
-  const sameEditor = live.stepId === stepId && live.state !== null
+// JSON of the editor state the request carried, which the editor still shows:
+// it is locked while a save is in flight. `open` is whether it is there at all
+// (a reload that no longer finds the step closes it).
+export function resolveStepSave(open: boolean, submitted: string, result: StepSaveResult): StepSaveResolution {
   if (result.kind === 'conflict') {
-    // Nothing was saved. The editor keeps every edit — including any typed
-    // while the request was out — and its baseline and revision, so Cancel
-    // still asks before discarding and a plain Save conflicts again; only the
-    // explicit "Overwrite with mine" sends the server's revision.
+    // Nothing was saved. The editor keeps every edit, and its baseline and
+    // revision, so Cancel still asks before discarding and a plain Save
+    // conflicts again; only the explicit "Overwrite with mine" sends the
+    // server's revision.
     return {
       close: false,
       baseline: null,
       revision: null,
-      conflict: sameEditor ? result.server : null,
-      message: { key: sameEditor ? 'adminTour.stepConflict' : 'adminTour.stepConflictClosed' },
+      conflict: open ? result.server : null,
+      message: { key: open ? 'adminTour.stepConflict' : 'adminTour.stepConflictClosed' },
     }
   }
-  if (sameEditor && live.state === submitted && !live.unapplied && !result.reloadError) {
-    return { close: true, baseline: null, revision: null, conflict: null, message: { key: 'adminTour.stepUpdated' } }
+  if (!result.reloadError) {
+    return { close: open, baseline: null, revision: null, conflict: null, message: { key: 'adminTour.stepUpdated' } }
   }
-  // Keep the editor open: either it has edits newer than the request, or the
-  // reload failed and the step card behind it would show stale values. The
-  // submitted state is now what's saved, at the revision this save produced,
-  // so only changes made after Save count as unsaved (Cancel won't prompt for
-  // already-saved ones) and the next save doesn't conflict with this one.
+  // Keep the editor open: the reload failed, and the step card behind it would
+  // show stale values. What was sent is now what's saved, at the revision this
+  // save produced, so Cancel won't prompt for it and the next save doesn't
+  // conflict with this one.
   return {
     close: false,
-    baseline: sameEditor ? submitted : null,
-    revision: sameEditor ? result.revision : null,
+    baseline: open ? submitted : null,
+    revision: open ? result.revision : null,
     conflict: null,
-    message: result.reloadError
-      ? { key: 'adminTour.reloadAfterSaveFailed', params: { error: result.reloadError } }
-      : { key: sameEditor ? 'adminTour.stepUpdatedEditsKept' : 'adminTour.stepUpdated' },
+    message: { key: 'adminTour.reloadAfterSaveFailed', params: { error: result.reloadError } },
   }
 }
 

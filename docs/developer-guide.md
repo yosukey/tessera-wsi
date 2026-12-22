@@ -1016,6 +1016,15 @@ until the answer has been applied.**
   it has landed (and stay so if it fails, with a way to load again): an edit
   made before it would be overwritten. A Save that sends what a load fills
   waits for it too (the slide dialog's preset).
+- **Lock every way in.** What a request sends may be edited from outside its
+  form too. The tour step editor's save also locks the annotations on the
+  slide (it leaves the drawing, pin and move modes, and picks nothing), the
+  step list and the asset panel's Insert; pan and zoom go on. It is refused in
+  the middle of a drag, whose result the form does not hold yet.
+- **Don't wait forever where unsaved work is locked in.** `withTimeout`
+  (`frontend/src/lib/withTimeout.ts`) gives a request up. The step editor's
+  save unlocks after a minute; if it had landed after all, the next one is
+  answered with a revision conflict and its choices.
 - **Write state from the answer with updaters** (`setX(prev => …)`), not
   from a value read before the `await`: anything outside the lock may have
   moved on.
@@ -1032,7 +1041,6 @@ than click through it.
 
 **Existing exceptions.** A few long-lived editors keep their fields
 editable during a save and treat the edits made meanwhile as still unsaved:
-the tour step editor (`resolveStepSave` in `frontend/src/lib/tourEditHelpers.ts`),
 the slide edit dialog's Save, the viewer-settings and metadata-display
 Saves, and the image-adjustment preset's Save (`ImageAdjustControls`). The
 tour editor's "copy to next step" sends overlapping requests on purpose: the

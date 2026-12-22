@@ -76,7 +76,7 @@ export default function TourEditSaveBar({
         <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
           {t('adminTour.saveBar.shortcut')}
         </span>
-        <button type="button" onClick={onCancel}>{t('adminTour.cancel')}</button>
+        <button type="button" onClick={onCancel} disabled={saving}>{t('adminTour.cancel')}</button>
         <button
           type="button"
           onClick={onSave}

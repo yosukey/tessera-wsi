@@ -11,74 +11,49 @@ function step(id: number, revision: number | undefined, label = `s${id}`): TourS
 
 describe('resolveStepSave: what a finished save does to the step editor', () => {
   const sent = JSON.stringify({ label: 'sent' })
-  const typedLater = JSON.stringify({ label: 'sent + typed while saving' })
   const saved = (revision: number, reloadError: string | null = null): StepSaveResult =>
     ({ kind: 'saved', revision, reloadError })
 
-  it('closes the editor when it still shows exactly what was saved', () => {
-    const r = resolveStepSave(7, sent, { stepId: 7, state: sent }, saved(3))
-    expect(r).toEqual({
+  it('closes the editor once the step is saved and reloaded', () => {
+    expect(resolveStepSave(true, sent, saved(3))).toEqual({
       close: true, baseline: null, revision: null, conflict: null,
       message: { key: 'adminTour.stepUpdated' },
     })
   })
 
-  it('keeps edits typed during the save open, re-baselined at the new revision', () => {
-    const r = resolveStepSave(7, sent, { stepId: 7, state: typedLater }, saved(3))
-    expect(r.close).toBe(false)
-    // Only what came after Save is unsaved now...
-    expect(r.baseline).toBe(sent)
-    // ...and the next save must expect the revision this one produced, or
-    // the editor would conflict with its own save.
-    expect(r.revision).toBe(3)
-    expect(r.conflict).toBeNull()
-    expect(r.message.key).toBe('adminTour.stepUpdatedEditsKept')
-  })
-
-  it('keeps the editor open when a box holds a colour code typed and not yet applied', () => {
-    // The state is what was sent; the code typed since is not in it yet.
-    const r = resolveStepSave(7, sent, { stepId: 7, state: sent, unapplied: true }, saved(3))
-    expect(r).toMatchObject({ close: false, baseline: sent, revision: 3, conflict: null })
-    expect(r.message.key).toBe('adminTour.stepUpdatedEditsKept')
-  })
-
   it('keeps the editor open, saved, when the reload after the save failed', () => {
-    const r = resolveStepSave(7, sent, { stepId: 7, state: sent }, saved(3, 'offline'))
-    expect(r).toMatchObject({ close: false, baseline: sent, revision: 3, conflict: null })
-    expect(r.message).toEqual({ key: 'adminTour.reloadAfterSaveFailed', params: { error: 'offline' } })
+    // Nothing is unsaved now, and the next save must expect the revision this
+    // one produced, or the editor would conflict with its own save.
+    expect(resolveStepSave(true, sent, saved(3, 'offline'))).toEqual({
+      close: false, baseline: sent, revision: 3, conflict: null,
+      message: { key: 'adminTour.reloadAfterSaveFailed', params: { error: 'offline' } },
+    })
   })
 
-  it('touches no editor state once the editor was cancelled mid-save', () => {
-    const r = resolveStepSave(7, sent, { stepId: null, state: null }, saved(3))
-    expect(r).toEqual({
+  it('touches no editor state once the reload closed the editor (its step is gone)', () => {
+    expect(resolveStepSave(false, sent, saved(3))).toEqual({
       close: false, baseline: null, revision: null, conflict: null,
       message: { key: 'adminTour.stepUpdated' },
+    })
+    expect(resolveStepSave(false, sent, saved(3, 'offline'))).toMatchObject({
+      close: false, baseline: null, revision: null, conflict: null,
     })
   })
 
   it('on a conflict keeps every edit and the old baseline/revision, and offers the server copy', () => {
     const server = step(7, 5, 'theirs')
-    for (const live of [sent, typedLater]) {
-      const r = resolveStepSave(7, sent, { stepId: 7, state: live }, { kind: 'conflict', server })
-      // Nothing was saved: no close, no re-baseline (Cancel still asks), no
-      // revision change (a plain Save conflicts again; only Overwrite sends 5).
-      expect(r).toEqual({
-        close: false, baseline: null, revision: null, conflict: server,
-        message: { key: 'adminTour.stepConflict' },
-      })
-    }
+    // Nothing was saved: no close, no re-baseline (Cancel still asks), no
+    // revision change (a plain Save conflicts again; only Overwrite sends 5).
+    expect(resolveStepSave(true, sent, { kind: 'conflict', server })).toEqual({
+      close: false, baseline: null, revision: null, conflict: server,
+      message: { key: 'adminTour.stepConflict' },
+    })
   })
 
-  it('reports a conflict on a cancelled editor without offering to resolve it', () => {
-    const r = resolveStepSave(7, sent, { stepId: null, state: null }, { kind: 'conflict', server: step(7, 5) })
+  it('reports a conflict on a closed editor without offering to resolve it', () => {
+    const r = resolveStepSave(false, sent, { kind: 'conflict', server: step(7, 5) })
     expect(r.conflict).toBeNull()
     expect(r.message.key).toBe('adminTour.stepConflictClosed')
-  })
-
-  it('clears a pending conflict once a save (e.g. "Overwrite with mine") lands', () => {
-    const r = resolveStepSave(7, sent, { stepId: 7, state: typedLater }, saved(6))
-    expect(r.conflict).toBeNull()
-    expect(r.revision).toBe(6)
   })
 })
 

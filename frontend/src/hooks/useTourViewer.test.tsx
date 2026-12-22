@@ -748,13 +748,26 @@ describe('useTourViewer moving annotations', () => {
     expect(v.updateOverlay).toHaveBeenCalledTimes(1)
   })
 
-  it('says whether a drag is moving annotations: from past the slop to its end', async () => {
+  it('says whether a drag is under way: a move, from past the slop to its end', async () => {
     const { v } = await mount(editing())
     const seen: boolean[] = []
-    const note = () => seen.push(latest.isDraggingMove())
+    const note = () => seen.push(latest.isDragging())
     act(() => latest.setMoving(['pin:p1']))
     act(() => { press(v, 0, 0); drag(v, 3, 0); note(); drag(v, 30, 0); note(); release(v, 30, 0); note() })
     expect(seen).toEqual([false, true, false])
+  })
+
+  it.each(['rect', 'freehand', 'line'] as const)('says whether a drag is under way: a %s being drawn', async (kind) => {
+    const { v } = await mount(editing())
+    const seen: boolean[] = []
+    const note = () => seen.push(latest.isDragging())
+    act(() => latest.setAddingShape(kind))
+    act(() => { note(); press(v, 0, 0); note(); drag(v, 30, 30); note(); release(v, 30, 30); note() })
+    expect(seen).toEqual([false, false, true, false])
+    // Nor once the mode is left with the shape half drawn.
+    act(() => latest.setAddingShape(kind))
+    act(() => { press(v, 0, 0); drag(v, 30, 30); latest.setAddingShape(null) })
+    expect(latest.isDragging()).toBe(false)
   })
 
   it('puts a move under way back when the viewer is built again', async () => {
