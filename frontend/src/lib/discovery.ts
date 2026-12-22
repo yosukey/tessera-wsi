@@ -158,6 +158,9 @@ export class DiscoverySocket {
     }
 
     ws.onmessage = (ev) => {
+      // A frame still in flight when this socket was let go (close(), a hidden
+      // tab) must neither reach the consumer nor cancel the stale timer.
+      if (this.ws !== ws) return
       this.lastInbound = Date.now()
       this.reconnectIdx = 0
       gotFrame = true
