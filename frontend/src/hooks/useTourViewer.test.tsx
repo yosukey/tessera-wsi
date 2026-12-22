@@ -19,14 +19,15 @@ type FakeViewer = {
   updateOverlay: ReturnType<typeof vi.fn>
   viewport: { setRotation: ReturnType<typeof vi.fn>; fitBounds: ReturnType<typeof vi.fn>; panTo: ReturnType<typeof vi.fn> }
 }
-const osd = vi.hoisted(() => ({ viewers: [] as FakeViewer[] }))
+const osd = vi.hoisted(() => ({ viewers: [] as FakeViewer[], options: [] as Record<string, unknown>[] }))
 vi.mock('openseadragon', () => {
   class Point { constructor(public x: number, public y: number) {} }
   class Rect {
     constructor(public x: number, public y: number, public width: number, public height: number) {}
     rotate() { return this }
   }
-  const OpenSeadragon = Object.assign(() => {
+  const OpenSeadragon = Object.assign((options: Record<string, unknown>) => {
+    osd.options.push(options)
     const handlers: Record<string, Array<(ev: unknown) => void>> = {}
     const add = (name: string, fn: (ev: unknown) => void) => { (handlers[name] ||= []).push(fn) }
     const v = {
@@ -77,12 +78,14 @@ vi.mock('openseadragon', () => {
   return { default: OpenSeadragon }
 })
 const noFlip = vi.hoisted(() => ({ attached: [] as unknown[], detached: [] as unknown[] }))
+// When the two-finger twist is told to ignore the touches.
+const twist = vi.hoisted(() => ({ ignored: null as null | (() => boolean) }))
 vi.mock('../lib/osd', () => ({
   OSD_PREFIX_URL: '/osd-images/',
   osdMaxTilesPerFrame: () => 4,
   loadTileSource: async (id: string) => ({ ok: true, tileSource: `/dzi/${id}.dzi` }),
   attachZoomClamp: () => () => {},
-  attachTwoFingerRotate: () => () => {},
+  attachTwoFingerRotate: (_v: unknown, ignored: () => boolean) => { twist.ignored = ignored; return () => {} },
   attachHomeResetsRotation: () => () => {},
   attachNoFlipKey: (v: unknown) => {
     noFlip.attached.push(v)
@@ -133,6 +136,16 @@ function baseArgs(over: Partial<HookArgs> = {}): HookArgs {
   }
 }
 
+// As OSD ends a drag: a release, which carries Shift in the browser event only,
+// then a drag-end (returned). canvas-click follows, where a test needs it.
+function letGo(v: FakeViewer, { shift, ...ev }: { position: { x: number; y: number }; shift?: boolean; pointerType?: string }) {
+  v.fire('canvas-release', { ...ev, originalEvent: { shiftKey: !!shift } })
+  return v.fire('canvas-drag-end', { ...ev, shift: !!shift })
+}
+// The DOM events the hook listens for itself.
+const touchEvent = (v: FakeViewer, type: 'pointerdown' | 'pointercancel', isPrimary: boolean) =>
+  v.element.dispatchEvent(Object.assign(new Event(type), { isPrimary, pointerType: 'touch' }))
+
 // Mount, wait for the viewer to be built, and let it "open".
 async function mount(args: HookArgs) {
   const view = render(<Harness {...args} />)
@@ -144,6 +157,7 @@ async function mount(args: HookArgs) {
 
 beforeEach(() => {
   osd.viewers.length = 0
+  osd.options.length = 0
   noFlip.attached.length = 0
   noFlip.detached.length = 0
 })
@@ -241,7 +255,7 @@ describe('useTourViewer shape drawing', () => {
     act(() => {
       v.fire('canvas-press', { position: { x: 10, y: 20 } })
       v.fire('canvas-drag', { position: { x: 40, y: 60 } })
-      v.fire('canvas-drag-end', { position: { x: 50, y: 70 } })
+      letGo(v, { position: { x: 50, y: 70 } })
     })
     expect(onAddShape).toHaveBeenCalledTimes(1)
     expect(onAddShape.mock.calls[0][0]).toMatchObject({ kind: 'rect', x: 10, y: 20, w: 40, h: 50 })
@@ -254,7 +268,7 @@ describe('useTourViewer shape drawing', () => {
     act(() => {
       v.fire('canvas-press', { position: { x: 10, y: 20 } })
       v.fire('canvas-drag', { position: { x: 40, y: 60 } })
-      v.fire('canvas-drag-end', { position: { x: 70, y: 20 } })
+      letGo(v, { position: { x: 70, y: 20 } })
     })
     expect(onAddShape).toHaveBeenCalledTimes(1)
     expect(onAddShape.mock.calls[0][0]).toMatchObject({
@@ -269,7 +283,8 @@ describe('useTourViewer shape drawing', () => {
     act(() => latest.setAddingShape('line'))
     act(() => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
-      v.fire('canvas-drag-end', { position: { x: 30, y: 40 }, shift: true })
+      v.fire('canvas-drag', { position: { x: 20, y: 40 } })
+      letGo(v, { position: { x: 30, y: 40 }, shift: true })
     })
     const [, end] = onAddShape.mock.calls[0][0].points
     expect(end.x).toBeCloseTo(50 / Math.SQRT2)
@@ -282,7 +297,8 @@ describe('useTourViewer shape drawing', () => {
     act(() => latest.setAddingShape('line'))
     act(() => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
-      v.fire('canvas-drag-end', { position: { x: 100, y: 0 }, shift: true })
+      v.fire('canvas-drag', { position: { x: 80, y: 0 } })
+      letGo(v, { position: { x: 100, y: 0 }, shift: true })
     })
     // Level on the slide is 30° on screen: snapped to 45° there, 15° here.
     const [, end] = onAddShape.mock.calls[0][0].points
@@ -310,7 +326,7 @@ describe('useTourViewer shape drawing', () => {
     act(() => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
       v.fire('canvas-drag', { position: { x: 30, y: 40 }, shift: true })
-      v.fire('canvas-drag-end', { position: { x: 30, y: 40 } })
+      letGo(v, { position: { x: 30, y: 40 } })
     })
     const [, end] = onAddShape.mock.calls[0][0].points
     expect(end.x).toBeCloseTo(50 / Math.SQRT2)
@@ -326,7 +342,7 @@ describe('useTourViewer shape drawing', () => {
     })
     // The draft shows the bracket while dragging.
     await waitFor(() => expect(latest.draftShape?.kind).toBe('bracket'))
-    act(() => v.fire('canvas-drag-end', { position: { x: 100, y: 400 } }))
+    act(() => letGo(v, { position: { x: 100, y: 400 } }))
     expect(onAddShape.mock.calls[0][0]).toMatchObject({
       kind: 'bracket',
       points: [{ x: 140, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 400 }, { x: 140, y: 400 }],
@@ -338,7 +354,14 @@ describe('useTourViewer shape drawing', () => {
     act(() => latest.setAddingShape(kind))
     act(() => {
       v.fire('canvas-press', { position: { x: 10, y: 10 } })
-      v.fire('canvas-drag-end', { position: { x: 10, y: 11 } })
+      v.fire('canvas-release', { position: { x: 10, y: 10 } })
+      v.fire('canvas-click', { position: { x: 10, y: 10 }, quick: true })
+    })
+    expect(latest.addingShape).toBe(kind)
+    act(() => {
+      v.fire('canvas-press', { position: { x: 10, y: 10 } })
+      v.fire('canvas-drag', { position: { x: 10, y: 11 } })
+      letGo(v, { position: { x: 10, y: 11 } })
     })
     expect(onAddShape).not.toHaveBeenCalled()
   })
@@ -355,7 +378,7 @@ describe('useTourViewer shape drawing', () => {
       v.fire('canvas-drag', { position: { x: 13, y: 22 } })
       v.fire('canvas-drag', { position: { x: 16, y: 25 } })
       v.fire('canvas-pinch', {})
-      v.fire('canvas-drag-end', { position: { x: 200, y: 300 } })
+      letGo(v, { position: { x: 200, y: 300 } })
     })
     expect(onAddShape).not.toHaveBeenCalled()
     expect(latest.draftShape).toBeNull()
@@ -365,10 +388,121 @@ describe('useTourViewer shape drawing', () => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
       v.fire('canvas-drag', { position: { x: 20, y: 20 } })
       v.fire('canvas-drag', { position: { x: 40, y: 40 } })
-      v.fire('canvas-drag-end', { position: { x: 40, y: 40 } })
+      letGo(v, { position: { x: 40, y: 40 } })
     })
     expect(onAddShape).toHaveBeenCalledTimes(1)
     expect(onAddShape.mock.calls[0][0]).toMatchObject({ kind })
+  })
+
+  const KINDS = ['rect', 'circle', 'freehand', 'line', 'bracket'] as const
+  // One contact of a kind of pointer, by the events OSD raises for it.
+  const contact = (v: FakeViewer, pointerType: string) => ({
+    press: (x: number, y: number) => v.fire('canvas-press', { position: { x, y }, pointerType }),
+    drag: (x: number, y: number) => v.fire('canvas-drag', { position: { x, y }, pointerType }),
+    release: (x: number, y: number) => v.fire('canvas-release', { position: { x, y }, pointerType }),
+    dragEnd: (x: number, y: number) => v.fire('canvas-drag-end', { position: { x, y }, pointerType }),
+  })
+  const frame = () => act(() => new Promise<void>((r) => { requestAnimationFrame(() => r()) }))
+  // Drawn by one pointer from (0, 0) to (40, 60), alone.
+  async function drawnAlone(kind: (typeof KINDS)[number]) {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape(kind))
+    const pen = contact(v, 'pen')
+    act(() => { pen.press(0, 0); pen.drag(20, 25); pen.drag(40, 60); pen.release(40, 60); pen.dragEnd(40, 60) })
+    const { id: _, ...shape } = onAddShape.mock.calls[0][0]
+    cleanup()
+    osd.viewers.length = 0
+    onAddShape.mockClear()
+    return shape
+  }
+
+  it.each(KINDS)('draws no %s from a two-finger tap', async (kind) => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape(kind))
+    const finger = contact(v, 'touch')
+    act(() => { finger.press(0, 0); finger.drag(2, 0) })
+    await frame()
+    act(() => touchEvent(v, 'pointerdown', false))
+    expect(latest.draftShape).toBeNull()
+    expect(latest.isDragging()).toBe(false)
+    // The first finger lifts first: OSD ends its drag where the second one is.
+    act(() => { finger.release(220, 60); finger.dragEnd(220, 60) })
+    expect(onAddShape).not.toHaveBeenCalled()
+    expect(latest.addingShape).toBe(kind)
+  })
+
+  it.each(KINDS)('draws a %s by the pen alone, whatever a palm does beside it', async (kind) => {
+    const alone = await drawnAlone(kind)
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape(kind))
+    const pen = contact(v, 'pen')
+    const palm = contact(v, 'touch')
+    let slid: Record<string, unknown> = {}
+    let spread: Record<string, unknown> = {}
+    // There first, and sliding; the pen takes over from it, and keeps the drag
+    // when the hand is put down again before the pen has moved.
+    act(() => { palm.press(300, 300); palm.drag(320, 310); pen.press(0, 0); palm.drag(330, 310) })
+    act(() => { palm.release(330, 310); palm.press(330, 310) })
+    act(() => { pen.drag(20, 25); slid = palm.drag(340, 310) })
+    // A second place of the hand lands, and the two spread.
+    act(() => {
+      touchEvent(v, 'pointerdown', false)
+      spread = v.fire('canvas-pinch', { pointerType: 'touch' })
+      touchEvent(v, 'pointercancel', false)
+    })
+    // The slide stays where it is.
+    expect(slid.preventDefaultAction).toBe(true)
+    expect(spread).toMatchObject({ preventDefaultPanAction: true, preventDefaultZoomAction: true })
+    expect(twist.ignored!()).toBe(true)
+    // The hand lifts and comes down again. OSD gives it the end of the drag,
+    // and the pen, not moving again, gets none of its own.
+    act(() => { pen.drag(40, 60); palm.release(340, 310); palm.dragEnd(340, 310); palm.press(300, 300) })
+    expect(onAddShape).not.toHaveBeenCalled()
+    act(() => { pen.release(40, 60) })
+    expect(onAddShape).toHaveBeenCalledTimes(1)
+    const { id: _, ...shape } = onAddShape.mock.calls[0][0]
+    expect(shape).toEqual(alone)
+    expect(latest.addingShape).toBeNull()
+    expect(twist.ignored!()).toBe(false)
+    // Nor does what is left of the hand pan or draw.
+    act(() => { slid = palm.drag(310, 300); palm.release(310, 300) })
+    expect(slid.preventDefaultAction).toBe(true)
+    expect(onAddShape).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(KINDS)('drops the draft of a %s when the browser takes the touch away', async (kind) => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape(kind))
+    const finger = contact(v, 'touch')
+    act(() => { finger.press(0, 0); finger.drag(20, 25); finger.drag(40, 60) })
+    await frame()
+    expect(latest.draftShape).not.toBeNull()
+    // The last move's draft is still queued.
+    act(() => { finger.drag(50, 60); touchEvent(v, 'pointercancel', true) })
+    await frame()
+    expect(latest.draftShape).toBeNull()
+    expect(latest.isDragging()).toBe(false)
+    expect(latest.addingShape).toBe(kind)
+    act(() => { finger.press(0, 0); finger.drag(40, 60); finger.release(40, 60) })
+    expect(onAddShape).toHaveBeenCalledTimes(1)
+  })
+
+  it('is no longer the pen\'s once a tap of it is over: a finger draws next', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('rect'))
+    const pen = contact(v, 'pen')
+    const finger = contact(v, 'touch')
+    act(() => { pen.press(5, 5); pen.release(5, 5) })
+    act(() => { finger.press(0, 0); finger.drag(40, 60); finger.release(40, 60) })
+    expect(onAddShape.mock.calls[0][0]).toMatchObject({ x: 0, y: 0, w: 40, h: 60 })
+  })
+
+  it('never zooms by a click, of a mouse or a pen', async () => {
+    await mount(baseArgs())
+    expect(osd.options[0]).toMatchObject({
+      gestureSettingsMouse: { clickToZoom: false },
+      gestureSettingsPen: { clickToZoom: false },
+    })
   })
 })
 
@@ -580,7 +714,7 @@ describe('useTourViewer canvas and list linkage', () => {
     act(() => {
       v.fire('canvas-press', { position: { x: 92, y: 74 } })
       v.fire('canvas-drag', { position: { x: 96, y: 78 } })
-      v.fire('canvas-drag-end', { position: { x: 96, y: 78 } })
+      letGo(v, { position: { x: 96, y: 78 } })
       v.fire('canvas-click', { position: { x: 96, y: 78 }, quick: true })
     })
     expect(latest.addingShape).toBeNull()
@@ -700,9 +834,9 @@ describe('useTourViewer moving annotations', () => {
   }
   const press = (v: FakeViewer, x: number, y: number) => v.fire('canvas-press', { position: { x, y } })
   const drag = (v: FakeViewer, x: number, y: number) => v.fire('canvas-drag', { position: { x, y } })
-  // As OSD ends a drag: the drag-end, then a click.
+  // The end of a drag, then a click.
   const release = (v: FakeViewer, x: number, y: number) => {
-    const end = v.fire('canvas-drag-end', { position: { x, y } })
+    const end = letGo(v, { position: { x, y } })
     v.fire('canvas-click', { position: { x, y }, quick: true })
     return end
   }
@@ -877,8 +1011,8 @@ describe('useTourViewer moving annotations', () => {
     act(() => {
       v.fire('canvas-press', { position: { x: 0, y: 0 }, pointerType: 'touch' })
       v.fire('canvas-drag', { position: { x: 2, y: 0 }, pointerType: 'touch' })
-      v.element.dispatchEvent(Object.assign(new Event('pointerdown'), { isPrimary: false, pointerType: 'touch' }))
-      v.fire('canvas-drag-end', { position: { x: 220, y: 60 }, pointerType: 'touch' })
+      touchEvent(v, 'pointerdown', false)
+      letGo(v, { position: { x: 220, y: 60 }, pointerType: 'touch' })
     })
     expect(onMoveAnnotations).not.toHaveBeenCalled()
     expect(latest.moving).toEqual(['pin:p1'])
@@ -889,8 +1023,6 @@ describe('useTourViewer moving annotations', () => {
     act(() => latest.setMoving(['pin:p1']))
     const pen = (name: string, x: number) => v.fire(name, { position: { x, y: 0 }, pointerType: 'pen' })
     const palm = (name: string, x: number) => v.fire(name, { position: { x, y: 500 }, pointerType: 'touch' })
-    const dom = (type: string, isPrimary: boolean) =>
-      v.element.dispatchEvent(Object.assign(new Event(type), { isPrimary, pointerType: 'touch' }))
     let palmDrag: Record<string, unknown> = {}
     act(() => {
       pen('canvas-press', 0); pen('canvas-drag', 20)
@@ -900,25 +1032,18 @@ describe('useTourViewer moving annotations', () => {
     expect(palmDrag.preventDefaultAction).toBe(true)
     expect(v.at.get(marker(v, '#1'))).toMatchObject({ x: 120, y: 100 })
     act(() => {
-      dom('pointerdown', false); palm('canvas-pinch', 630); palm('canvas-drag-end', 640); dom('pointercancel', true)
+      touchEvent(v, 'pointerdown', false); palm('canvas-pinch', 630); touchEvent(v, 'pointercancel', true)
       pen('canvas-drag', 40)
+      // It lifts: OSD gives it the end of the pen's drag.
+      palm('canvas-release', 640); palm('canvas-drag-end', 640)
     })
     await frame()
     expect(v.at.get(marker(v, '#1'))).toMatchObject({ x: 140, y: 100 })
-    act(() => { pen('canvas-drag-end', 50) })
-    expect(onMoveAnnotations.mock.calls).toEqual([[['pin:p1'], 50, 0]])
-  })
-
-  it('does not zoom by a click in the mode', async () => {
-    const { v } = await mount(editing())
-    const tap = () => {
-      v.fire('canvas-press', { position: { x: 600, y: 500 }, pointerType: 'pen' })
-      return v.fire('canvas-click', { position: { x: 600, y: 500 }, quick: true, pointerType: 'pen' })
-    }
-    act(() => { expect(tap().preventDefaultAction).toBe(false) })
-    act(() => latest.setMoving(['pin:p1']))
-    act(() => { expect(tap().preventDefaultAction).toBe(true) })
-    expect(latest.moving).toEqual(['pin:p1'])
+    expect(onMoveAnnotations).not.toHaveBeenCalled()
+    // Let go without moving again, the pen gets no drag-end of its own.
+    act(() => { pen('canvas-release', 40); v.fire('canvas-click', { position: { x: 40, y: 0 } }) })
+    expect(onMoveAnnotations.mock.calls).toEqual([[['pin:p1'], 40, 0]])
+    expect(latest.moving).toBeNull()
   })
 
   it('stops listening for a cancelled pointer with its viewer', async () => {

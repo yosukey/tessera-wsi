@@ -251,9 +251,12 @@ export function attachNoFlipKey(viewer: OpenSeadragon.Viewer): () => void {
  * Callers must leave OSD's ``pinchRotate`` disabled, otherwise a combined
  * zoom+twist would rotate twice (once here, once in OSD's pinch handler).
  *
+ * `ignored`, asked at every move, says when two touches are no gesture (a palm
+ * beside the pen drawing in the tour editor).
+ *
  * Returns a detacher.
  */
-export function attachTwoFingerRotate(viewer: OpenSeadragon.Viewer): () => void {
+export function attachTwoFingerRotate(viewer: OpenSeadragon.Viewer, ignored?: () => boolean): () => void {
   // The previous frame's angle, paired with the identity of the exact two
   // fingers it was measured from. Keying the baseline to the pair (not just
   // "any two touches") is half of what stops the 180° snap — see below.
@@ -274,7 +277,7 @@ export function attachTwoFingerRotate(viewer: OpenSeadragon.Viewer): () => void 
       const vp = viewer.viewport
       if (!vp) return
       const list = tracker.getActivePointersListByType('touch')
-      if (list.getLength() !== 2) {
+      if (list.getLength() !== 2 || ignored?.()) {
         lastAngle = null
         lastPairKey = null
         return

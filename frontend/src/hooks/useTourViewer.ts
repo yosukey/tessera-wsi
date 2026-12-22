@@ -99,16 +99,17 @@ const HOVER_FILTER = 'drop-shadow(0 0 2px #f59e0b) drop-shadow(0 0 5px #f59e0b)'
 // click that wobbles leaves the annotation, and the mode, as they are.
 const MOVE_SLOP_PX = 5
 
-// A drag under way in the move mode.
-type MoveDrag = {
-  // The annotations it moves (annotationKey form).
-  keys: string[]
-  // The kind of pointer dragging ('mouse', 'touch', 'pen').
+// A press, and the drag it becomes, in the move mode or with a shape tool.
+type EditDrag = {
+  // The annotations it moves (annotationKey form); null while drawing a shape.
+  keys: string[] | null
+  // The kind of pointer pressed ('mouse', 'touch', 'pen').
   pointer: string
   // Where it was pressed: on screen, and on the slide.
   press: ShapePoint
   start: ShapePoint
-  // Whether it has left MOVE_SLOP_PX, and how far it has moved them so far.
+  // Whether it has been dragged (to move anything, past MOVE_SLOP_PX), and how
+  // far it has moved the annotations so far.
   active: boolean
   dx: number
   dy: number
@@ -188,9 +189,8 @@ export function useTourViewer({
     bounds: OpenSeadragon.Rect
     rotation: number
   } | null>(null)
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null)
-  // Whether the press has been dragged since: a shape is being drawn.
-  const drawingRef = useRef(false)
+  // The press or drag under way in the move mode or with a shape tool.
+  const dragRef = useRef<EditDrag | null>(null)
   // Latest pointer position of a rect/circle drag, read by the per-frame
   // draft render.
   const dragCurRef = useRef<{ x: number; y: number } | null>(null)
@@ -227,10 +227,9 @@ export function useTourViewer({
   const draftOverlayElRef = useRef<HTMLElement | null>(null)
   const addingPinRef = useRef(false)
   const addingShapeRef = useRef<ShapeKind | null>(null)
-  // The rows the move mode is armed for (see setMoving), the drag it is in,
-  // and the frame that drag's next preview waits for.
+  // The rows the move mode is armed for (see setMoving), and the frame the next
+  // preview of its drag waits for.
   const movingRef = useRef<readonly string[] | null>(null)
-  const moveDragRef = useRef<MoveDrag | null>(null)
   const moveRafRef = useRef(0)
   // Defaults for newly-drawn shapes. The user edits color / fill / opacity
   // on the per-shape card after creation rather than configuring presets
@@ -325,7 +324,6 @@ export function useTourViewer({
     if (v) {
       addingShapeRef.current = null
       setAddingShapeState(null)
-      resetDrag()
       setMoving(null)
     }
   }
@@ -333,7 +331,7 @@ export function useTourViewer({
     addingShapeRef.current = v
     setAddingShapeState(v)
     if (v === null) {
-      resetDrag()
+      dropDrag()
     } else {
       addingPinRef.current = false
       setAddingPinState(false)
@@ -348,7 +346,7 @@ export function useTourViewer({
   // what lies under the pointer, so neither a pan nor a crowd of annotations
   // can be mistaken for it. Leaving the mode puts a drag under way back.
   function setMoving(keys: readonly string[] | null) {
-    dropMoveDrag()
+    dropDrag()
     const next = keys && keys.length > 0 ? keys : null
     if (next === null && movingRef.current === null) return
     movingRef.current = next
@@ -358,7 +356,6 @@ export function useTourViewer({
       setAddingPinState(false)
       addingShapeRef.current = null
       setAddingShapeState(null)
-      resetDrag()
       bringIntoView(movingAnnotationKeys())
     }
     applyHover()
@@ -373,15 +370,24 @@ export function useTourViewer({
   // Whether a drag is moving or drawing an annotation right now: an edit that the
   // edit state does not show until the drag ends.
   function isDragging(): boolean {
-    return moveDragRef.current?.active === true || drawingRef.current
+    return dragRef.current?.active === true
   }
 
-  // Forget the drag under way in the move mode, its annotations put back.
-  function dropMoveDrag() {
+  // Forget the press or drag under way: annotations being moved are put back,
+  // and the draft of a shape is cleared, with the queued frame that would
+  // otherwise set it again.
+  function dropDrag() {
+    const drag = dragRef.current
+    dragRef.current = null
     cancelMoveFrame()
-    const drag = moveDragRef.current
-    moveDragRef.current = null
-    if (drag?.active) showMovedBy(drag.keys, 0, 0)
+    if (drag?.keys && drag.active) showMovedBy(drag.keys, 0, 0)
+    if (draftRafRef.current) {
+      cancelAnimationFrame(draftRafRef.current)
+      draftRafRef.current = 0
+    }
+    dragCurRef.current = null
+    freehandRef.current = null
+    setDraftShape(null)
   }
 
   function cancelMoveFrame() {
@@ -438,20 +444,6 @@ export function useTourViewer({
     ))
   }
 
-  // Drop any in-progress drag: its refs, the queued draft frame (which would
-  // otherwise re-set the draft after this clears it) and the draft itself.
-  function resetDrag() {
-    drawingRef.current = false
-    if (draftRafRef.current) {
-      cancelAnimationFrame(draftRafRef.current)
-      draftRafRef.current = 0
-    }
-    dragStartRef.current = null
-    dragCurRef.current = null
-    freehandRef.current = null
-    setDraftShape(null)
-  }
-
   // Rebuild the draft from the drag refs on the next animation frame,
   // coalescing however many pointer events arrived in between.
   function scheduleDraftRender() {
@@ -459,7 +451,7 @@ export function useTourViewer({
     draftRafRef.current = requestAnimationFrame(() => {
       draftRafRef.current = 0
       const kind = addingShapeRef.current
-      const start = dragStartRef.current
+      const start = dragRef.current?.start
       if (!kind || !start) return
       if (kind === 'freehand') {
         const pts = freehandRef.current?.points() ?? []
@@ -624,8 +616,8 @@ export function useTourViewer({
     applyHover()
     applyHighlight()
     // Drawn again in the middle of a move (a save landed): keep it moved.
-    const drag = moveDragRef.current
-    if (drag?.active && showIndex) showMovedBy(drag.keys, drag.dx, drag.dy)
+    const drag = dragRef.current
+    if (drag?.keys && drag.active && showIndex) showMovedBy(drag.keys, drag.dx, drag.dy)
   }
 
   function viewportRect(viewer: OpenSeadragon.Viewer, box: { x: number; y: number; w: number; h: number }): OpenSeadragon.Rect {
@@ -878,7 +870,10 @@ export function useTourViewer({
         immediateRender,
         maxImageCacheCount,
         maxTilesPerFrame: osdMaxTilesPerFrame(),
+        // A click places, picks or does nothing here: it never zooms (OSD's
+        // default for a mouse and a pen).
         gestureSettingsMouse: { clickToZoom: false },
+        gestureSettingsPen: { clickToZoom: false },
         // Rotation is handled by attachTwoFingerRotate, not OSD's
         // distance-gated pinchRotate (see the helper for why).
         ...(ajaxHeaders ? { loadTilesWithAjax: true, ajaxHeaders } : {}),
@@ -916,52 +911,80 @@ export function useTourViewer({
       // release leaves pin mode armed, so the click that follows places it.
       let pressPos: { x: number; y: number } | null = null
       let gestureMoved = false
-      // Whether the press began a drawing drag. OSD raises canvas-drag-end,
-      // which leaves the drawing mode, before the canvas-click of a short
-      // drag: that click must not also pick what lies under it.
-      let pressDrew = false
-      // Whether the press began in the move mode: its drag never pans, not
-      // even once the move is called off (Escape), until a pinch takes over.
-      let pressMoves = false
+      // Whether the press began in the move mode or with a shape tool: its drag
+      // never pans, not even once the mode is left (Escape), until a second
+      // finger takes over; and the click OSD ends it with picks nothing.
+      let pressEdits = false
+      // Whether an event of a kind of pointer is no part of the drag under way: a
+      // palm resting on the screen beside a pen. A pen, for its part, takes over
+      // from the palm that landed before it.
+      const isBesideDrag = (type: string) => {
+        const drag = dragRef.current
+        return drag !== null && drag.pointer !== type && type !== 'pen' && (drag.active || drag.pointer === 'pen')
+      }
+      // The drag under way, if it is this event's.
+      const dragOf = (ev: any): EditDrag | null => (dragRef.current?.pointer === ev.pointerType ? dragRef.current : null)
+      const slidePoint = (position: OpenSeadragon.Point): ShapePoint => {
+        const p = v.viewport.viewportToImageCoordinates(v.viewport.pointFromPixel(position))
+        return { x: p.x, y: p.y }
+      }
       v.addHandler('canvas-press', (ev: any) => {
         pressPos = { x: ev.position.x, y: ev.position.y }
         gestureMoved = false
+        if (isBesideDrag(ev.pointerType)) return
+        dropDrag()
+        const kind = addingShapeRef.current
         // Only the edited step's annotations, and only while it is on screen.
-        pressMoves = movingRef.current !== null && pickableRef.current
-        pressDrew = !!addingShapeRef.current || pressMoves
+        const moves = movingRef.current !== null && pickableRef.current
+        pressEdits = kind !== null || moves
+        const keys = moves ? movingAnnotationKeys() : null
+        if (!kind && !keys?.length) return
+        const start = slidePoint(ev.position)
+        dragRef.current = { keys, pointer: ev.pointerType, press: pressPos, start, active: false, dx: 0, dy: 0 }
+        dragSnapRef.current = shiftHeld(ev)
+        freehandRef.current = kind === 'freehand' ? freehandStroke(start, FREEHAND_MIN_SPACING_PX) : null
       })
       v.addHandler('canvas-drag', (ev: any) => {
+        if (pressEdits) ev.preventDefaultAction = true
         if (gestureMoved) return
         // canvas-drag fires on every move while pressed, even 1 px.
         if (!pressPos || Math.hypot(ev.position.x - pressPos.x, ev.position.y - pressPos.y) > PIN_JITTER_PX) {
           gestureMoved = true
         }
       })
-      v.addHandler('canvas-pinch', () => { gestureMoved = true })
-      // Whether a move is under way by another kind of pointer than `type`: a
-      // palm resting on the screen is no part of the pen's drag.
-      const moveIsOfAnother = (type: string) => moveDragRef.current?.active === true && moveDragRef.current.pointer !== type
+      v.addHandler('canvas-drag-end', (ev: any) => { if (pressEdits) ev.preventDefaultAction = true })
+      // A second finger takes the gesture over: the fingers move the slide, what
+      // the first one dragged is dropped, and the mode stays armed for the drag
+      // the user makes next. Without this the drag would end where the last
+      // finger leaves the canvas.
+      const takeOver = (type: string) => {
+        gestureMoved = true
+        if (isBesideDrag(type)) return
+        pressEdits = false
+        dropDrag()
+      }
+      v.addHandler('canvas-pinch', (ev: any) => {
+        takeOver(ev.pointerType)
+        // A palm touching in two places is no pinch.
+        if (isBesideDrag(ev.pointerType)) {
+          ev.preventDefaultPanAction = true
+          ev.preventDefaultZoomAction = true
+        }
+      })
       // canvas-press only fires for the first contact and canvas-pinch only
       // once the fingers move, so a two-finger tap is caught at the second
       // pointer's own pointerdown (capture phase on the container, so it is
       // seen before OSD's canvas tracker handles it).
       const onPointerDown = (e: Event) => {
         const { isPrimary, pointerType } = e as PointerEvent
-        if (isPrimary !== false) return
-        gestureMoved = true
-        // Nor does it move anything: OSD would end it as a drag from the first
-        // finger to the second.
-        if (!moveIsOfAnother(pointerType)) {
-          pressMoves = false
-          dropMoveDrag()
-        }
+        if (isPrimary === false) takeOver(pointerType)
       }
       v.element.addEventListener('pointerdown', onPointerDown, true)
       // A gesture the browser takes over (a system gesture, a palm on the
-      // screen) ends in a pointercancel, after which OSD raises neither a
-      // drag-end nor a release: put a move under way back then.
+      // screen) ends in a pointercancel, after which OSD raises no release: drop
+      // what it dragged then.
       const onPointerCancel = (e: Event) => {
-        if (!moveIsOfAnother((e as PointerEvent).pointerType)) dropMoveDrag()
+        if (dragOf(e)) dropDrag()
       }
       v.element.addEventListener('pointercancel', onPointerCancel, true)
       const detachPinGesture = () => {
@@ -972,15 +995,13 @@ export function useTourViewer({
       v.addHandler('canvas-click', (ev: any) => {
         const isClick = pressPos !== null && !gestureMoved
         pressPos = null
-        // Nor does a click in the move mode zoom (OSD's default for a pen's).
-        if (pressMoves) ev.preventDefaultAction = true
         if (!isClick) return
         if (!addingPinRef.current) {
           // Outside the drawing modes a click on an annotation of the edited
           // step picks it (the list opens its row); elsewhere it does nothing.
           const state = editStateRef.current
           const pick = onPickAnnotationRef.current
-          if (addingShapeRef.current || pressDrew || !pick || !state || !pickableRef.current) return
+          if (addingShapeRef.current || pressEdits || !pick || !state || !pickableRef.current) return
           // Where the annotations are drawn now (mid-animation too), as OSD
           // places overlays: the current viewport, not the target one.
           const toScreen = (p: ShapePoint) =>
@@ -1001,12 +1022,8 @@ export function useTourViewer({
       })
 
       // The move mode (see setMoving): press anywhere, drag, let go.
-      const slidePoint = (position: OpenSeadragon.Point): ShapePoint => {
-        const p = v.viewport.viewportToImageCoordinates(v.viewport.pointFromPixel(position))
-        return { x: p.x, y: p.y }
-      }
       // Follow the pointer to `position`; false while it is within the slop.
-      const followMove = (drag: MoveDrag, position: OpenSeadragon.Point): boolean => {
+      const followMove = (drag: EditDrag, position: OpenSeadragon.Point): boolean => {
         if (!drag.active && Math.hypot(position.x - drag.press.x, position.y - drag.press.y) <= MOVE_SLOP_PX) return false
         const p = slidePoint(position)
         drag.active = true
@@ -1014,49 +1031,27 @@ export function useTourViewer({
         drag.dy = p.y - drag.start.y
         return true
       }
-      v.addHandler('canvas-press', (ev: any) => {
-        if (moveIsOfAnother(ev.pointerType)) return
-        dropMoveDrag()
-        const keys = pressMoves ? movingAnnotationKeys() : []
-        if (keys.length === 0) return
-        moveDragRef.current = {
-          keys,
-          pointer: ev.pointerType,
-          press: { x: ev.position.x, y: ev.position.y },
-          start: slidePoint(ev.position),
-          active: false, dx: 0, dy: 0,
-        }
-      })
       v.addHandler('canvas-drag', (ev: any) => {
-        if (!pressMoves) return
-        ev.preventDefaultAction = true
-        const drag = moveDragRef.current
+        const drag = dragOf(ev)
         // Placed at most once per frame, however many events arrive in it.
-        if (!drag || drag.pointer !== ev.pointerType || !followMove(drag, ev.position) || moveRafRef.current) return
+        if (!drag?.keys || !followMove(drag, ev.position) || moveRafRef.current) return
         moveRafRef.current = requestAnimationFrame(() => {
           moveRafRef.current = 0
-          const d = moveDragRef.current
-          if (d) showMovedBy(d.keys, d.dx, d.dy)
+          const d = dragRef.current
+          if (d?.keys) showMovedBy(d.keys, d.dx, d.dy)
         })
       })
-      // A second finger makes it a pinch-zoom, as when drawing (below): the
-      // move is put back, the mode stays armed, the fingers move the slide.
-      v.addHandler('canvas-pinch', (ev: any) => {
-        if (moveIsOfAnother(ev.pointerType)) return
-        pressMoves = false
-        dropMoveDrag()
-      })
-      v.addHandler('canvas-drag-end', (ev: any) => {
-        if (!pressMoves) return
-        ev.preventDefaultAction = true
-        if (moveIsOfAnother(ev.pointerType)) return
-        const drag = moveDragRef.current
-        if (!drag || !followMove(drag, ev.position)) {
-          dropMoveDrag()
+      // Drags end at the release, not at OSD's canvas-drag-end: that one goes to
+      // whichever pointer lifts first, a palm's or the pen's.
+      v.addHandler('canvas-release', (ev: any) => {
+        const drag = dragOf(ev)
+        if (!drag?.keys) return
+        if (!followMove(drag, ev.position)) {
+          dropDrag()
           return
         }
         cancelMoveFrame()
-        moveDragRef.current = null
+        dragRef.current = null
         const { keys, dx, dy } = drag
         // Where the pointer let go, until the step is drawn again with them.
         showMovedBy(keys, dx, dy)
@@ -1069,60 +1064,38 @@ export function useTourViewer({
           : prev))
       })
 
-      v.addHandler('canvas-press', (ev: any) => {
-        const kind = addingShapeRef.current
-        if (!kind) return
-        const viewportPoint = v.viewport.pointFromPixel(ev.position)
-        const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
-        dragStartRef.current = { x: imgPoint.x, y: imgPoint.y }
-        drawingRef.current = false
-        dragCurRef.current = null
-        dragSnapRef.current = shiftHeld(ev)
-        freehandRef.current = kind === 'freehand'
-          ? freehandStroke({ x: imgPoint.x, y: imgPoint.y }, FREEHAND_MIN_SPACING_PX)
-          : null
-        ev.preventDefaultAction = true
-      })
-
+      // The shape tools: press, drag, let go.
       v.addHandler('canvas-drag', (ev: any) => {
-        const kind = addingShapeRef.current
-        if (!kind || !dragStartRef.current) return
-        drawingRef.current = true
-        const viewportPoint = v.viewport.pointFromPixel(ev.position)
-        const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
-        if (kind === 'freehand') {
+        const drag = dragOf(ev)
+        if (!drag || drag.keys) return
+        drag.active = true
+        const imgPoint = slidePoint(ev.position)
+        if (addingShapeRef.current === 'freehand') {
           // Sample on every event (so no pointer movement is lost), render per
           // frame. The stroke object enforces the point cap without cutting
-          // the curve short, so the draft is exactly what drag-end commits.
-          if (freehandRef.current?.add({ x: imgPoint.x, y: imgPoint.y })) scheduleDraftRender()
+          // the curve short, so the draft is exactly what the release commits.
+          if (freehandRef.current?.add(imgPoint)) scheduleDraftRender()
         } else {
-          dragCurRef.current = { x: imgPoint.x, y: imgPoint.y }
+          dragCurRef.current = imgPoint
           dragSnapRef.current = shiftHeld(ev)
           scheduleDraftRender()
         }
-        ev.preventDefaultAction = true
       })
-
-      // A second finger turns the gesture into a pinch-zoom, which OSD still
-      // applies in shape mode. canvas-press only fires for the first finger,
-      // which has usually moved a little before the second one lands, so a
-      // drag is already under way and the lift at the end raises
-      // canvas-drag-end: without this, a pinch would commit a stray shape from
-      // the press point to wherever the last finger left the (now re-zoomed)
-      // canvas. Drop the drag instead; shape mode stays armed for the drag
-      // the user then makes, and the fingers still down just pan.
-      v.addHandler('canvas-pinch', () => {
-        if (addingShapeRef.current && dragStartRef.current) resetDrag()
-      })
-
-      v.addHandler('canvas-drag-end', (ev: any) => {
+      v.addHandler('canvas-release', (ev: any) => {
+        const drag = dragOf(ev)
+        if (!drag || drag.keys) return
         const kind = addingShapeRef.current
-        if (!kind || !dragStartRef.current || !editStateRef.current) return
+        // A press let go where it was is a click: the tool stays armed.
+        if (!kind || !drag.active || !editStateRef.current) {
+          dropDrag()
+          return
+        }
         // Capture all in-flight state BEFORE exiting shape mode, since
-        // setAddingShape(null) clears the freehand stroke ref and the drag
-        // start ref via its centralised cleanup branch. points() is already
-        // capped at MAX_FREEHAND_POINTS, so the server will accept it.
-        const start = dragStartRef.current
+        // setAddingShape(null) drops the drag, its freehand stroke with it.
+        // points() is already capped at MAX_FREEHAND_POINTS, so the server will
+        // accept it.
+        const { start } = drag
+        const end = slidePoint(ev.position)
         const points = kind === 'freehand' ? (freehandRef.current?.points() ?? []) : []
         const baseStyle = {
           stroke_color: SHAPE_DEFAULTS.stroke_color,
@@ -1132,7 +1105,7 @@ export function useTourViewer({
           smoothing: SHAPE_DEFAULTS.smoothing,
         }
 
-        // Always exit shape mode on drag-end — a tap or too-small drag is a
+        // Always exit shape mode at the end of a drag — a too-small one is a
         // cancel, and the user can click the kind button again to retry.
         setAddingShape(null)
 
@@ -1155,10 +1128,8 @@ export function useTourViewer({
             group_id: '',
           })
         } else if (isStraightKind(kind)) {
-          const viewportPoint = v.viewport.pointFromPixel(ev.position)
-          const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
           const snap = shiftHeld(ev) || dragSnapRef.current
-          const pts = straightPoints(kind, start, imgPoint, snap, v.viewport.getRotation() || 0)
+          const pts = straightPoints(kind, start, end, snap, v.viewport.getRotation() || 0)
           // A tap, or a drag too short to see, is a cancel (as for a box).
           const spine = kind === 'line' ? [pts[0], pts[1]] : [pts[1], pts[2]]
           if (Math.hypot(spine[1].x - spine[0].x, spine[1].y - spine[0].y) <= 1) return
@@ -1175,9 +1146,7 @@ export function useTourViewer({
             group_id: '',
           })
         } else {
-          const viewportPoint = v.viewport.pointFromPixel(ev.position)
-          const imgPoint = v.viewport.viewportToImageCoordinates(viewportPoint)
-          const box = boxFromDrag(kind, start, imgPoint)
+          const box = boxFromDrag(kind, start, end)
           if (box.w <= 1 || box.h <= 1) return
           onAddShapeRef.current({
             id: makeShapeId(),
@@ -1199,7 +1168,7 @@ export function useTourViewer({
       // Hold the digital-zoom cap on every zoom event (pinch/wheel can
       // overshoot maxZoomPixelRatio), same as the public viewers.
       const detachZoomClamp = attachZoomClamp(v)
-      const detachRotate = attachTwoFingerRotate(v)
+      const detachRotate = attachTwoFingerRotate(v, () => isBesideDrag('touch'))
       // No mirror-image slide from a stray ``f`` key.
       const detachNoFlip = attachNoFlipKey(v)
 
@@ -1247,9 +1216,9 @@ export function useTourViewer({
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
         // A queued draft frame would add its overlay to the destroyed viewer.
         if (draftRafRef.current) { cancelAnimationFrame(draftRafRef.current); draftRafRef.current = 0 }
-        // So would a move under way: its pointer is gone with the viewer.
+        // So would a drag under way: its pointer is gone with the viewer.
         cancelMoveFrame()
-        moveDragRef.current = null
+        dragRef.current = null
         v.destroy()
         // Null the ref so the next effect body and any concurrent
         // step/overlay effects don't operate on a destroyed viewer.
@@ -1460,7 +1429,7 @@ export function useTourViewer({
   }
 
   function cancelDraft() {
-    resetDrag()
+    dropDrag()
   }
 
   return {
