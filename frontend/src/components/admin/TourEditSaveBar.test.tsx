@@ -44,10 +44,10 @@ describe('TourEditSaveBar', () => {
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('disables Save while the save is in flight', () => {
+  it('disables Save and Cancel while the save is in flight', () => {
     renderBar({ saving: true, dirty: true })
-    const save = screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement
-    expect(save.disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('has no conflict banner until a save conflicts', () => {

@@ -24,6 +24,7 @@ import {
   existingKeys,
   expandKeys,
   groupKey,
+  openGroupId,
   removeAnnotations,
   type AnnotationRow,
   type GroupRow,
@@ -55,7 +56,7 @@ type T = (key: any, vars?: any) => string
 
 export interface AnnotationListProps {
   editState: EditState
-  setEditState: (next: EditState) => void
+  setEditState: React.Dispatch<React.SetStateAction<EditState | null>>
   hasNext: boolean
   addingPin: boolean
   setAddingPin: (v: boolean) => void
@@ -64,6 +65,10 @@ export interface AnnotationListProps {
   addingShape: ShapeKind | null
   setAddingShape: (v: ShapeKind | null) => void
   cancelDraft: () => void
+  // The rows (row keys) the next drag on the slide moves, or null when their
+  // Move button is off. The drag's end turns it off again.
+  movingKeys: readonly string[] | null
+  setMovingKeys: (keys: readonly string[] | null) => void
   // Rows ticked for a bulk action (annotationKey form). Kept by the editor so
   // the canvas can outline them too.
   selectedKeys: readonly string[]
@@ -112,6 +117,11 @@ const MIXED_SWATCH = `linear-gradient(135deg, ${PIN_COLORS.red} 0 25%, ${PIN_COL
 
 const smallBtn: React.CSSProperties = { fontSize: 11, lineHeight: 1, padding: '3px 6px' }
 
+// A tool or a Move button while its canvas mode is armed.
+const pressedStyle = (on: boolean): React.CSSProperties => (on
+  ? { fontWeight: 700, outline: '2px solid var(--color-brand-600)' }
+  : {})
+
 // Coloured pill that shows "#N". Same visual style as the on-canvas badge.
 export function IndexBadge({ label, bgColor }: { label: string; bgColor: string }) {
   return (
@@ -158,6 +168,27 @@ function LayerControls({ t, isTop, isBottom, onMove }: {
   )
 }
 
+// Arms a drag on the slide to move this row's annotation(s), or calls it off.
+function MoveButton({ t, number, on, onToggle }: { t: T; number: string; on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={on}
+      aria-label={t('adminTour.annot.move', { number })}
+      title={t('adminTour.annot.move', { number })}
+      style={{ ...smallBtn, flexShrink: 0, ...pressedStyle(on) }}
+    >
+      {t('adminTour.annot.moveButton')}
+    </button>
+  )
+}
+
+// What to do on the slide while a Move button is on, beside that button.
+function MovingHint({ t, style }: { t: T; style?: React.CSSProperties }) {
+  return <div role="status" style={{ fontSize: 12, opacity: 0.8, ...style }}>{t('adminTour.annot.dragToMove')}</div>
+}
+
 export default function TourAnnotationList({
   editState,
   setEditState,
@@ -169,6 +200,8 @@ export default function TourAnnotationList({
   addingShape,
   setAddingShape,
   cancelDraft,
+  movingKeys,
+  setMovingKeys,
   selectedKeys,
   setSelectedKeys,
   openKey,
@@ -211,11 +244,17 @@ export default function TourAnnotationList({
   const commit = (next: { pins: PinItem[]; shapes_l0: Shape[] }) => {
     setEditState({ ...editState, ...normalizeGroups(next.pins, next.shapes_l0) })
   }
+  // These three also run as a colour's box loses the focus to the slide, in the
+  // very event that ends a drag there: they change the state as that drag left
+  // it, which this render has not seen yet.
   const updatePin = (pinId: string, patch: Partial<PinItem>) => {
-    setEditState({ ...editState, pins: pins.map((p) => (p.id === pinId ? { ...p, ...patch } : p)) })
+    setEditState((prev) => prev && { ...prev, pins: prev.pins.map((p) => (p.id === pinId ? { ...p, ...patch } : p)) })
   }
   const updateShape = (shapeId: string, patch: Partial<Shape>) => {
-    setEditState({ ...editState, shapes_l0: shapes.map((s) => (s.id === shapeId ? { ...s, ...patch } : s)) })
+    setEditState((prev) => prev && { ...prev, shapes_l0: prev.shapes_l0.map((s) => (s.id === shapeId ? { ...s, ...patch } : s)) })
+  }
+  const recolor = (groupId: string, color: string) => {
+    setEditState((prev) => prev && { ...prev, ...recolorGroup(prev.pins, prev.shapes_l0, groupId, color) })
   }
   const moveRow = (rowKey: string, move: LayerMove) => {
     commit(moveBlock(pins, shapes, (b) => blockKey(b) === rowKey, move))
@@ -272,6 +311,27 @@ export default function TourAnnotationList({
     // choice so the pin tool doesn't reopen pre-armed on the next click.
     if (next !== null) setPendingPinShape(null)
   }
+  const isMoving = (keys: readonly string[]) =>
+    movingKeys !== null && movingKeys.length === keys.length && keys.every((k) => movingKeys.includes(k))
+  const toggleMoving = (keys: readonly string[]) => {
+    const next = isMoving(keys) ? null : keys
+    setMovingKeys(next)
+    // As for a shape tool: the armed pin is cleared by the hook, its choice here.
+    if (next !== null) setPendingPinShape(null)
+  }
+  // The mode is over once no button here shows it on: other rows ticked, the
+  // rows grouped, the member's group closed, the list folded away. The next
+  // drag would otherwise move annotations that nothing says it is about to.
+  const openGroup = openGroupId(rows, openKey)
+  const movingShown = movingKeys !== null && (isMoving(selected) || rows.some((r) => (
+    isMoving([r.key]) || (r.kind === 'group' && r.groupId === openGroup && r.members.some((m) => isMoving([m.key])))
+  )))
+  const setMovingKeysRef = React.useRef(setMovingKeys)
+  React.useEffect(() => { setMovingKeysRef.current = setMovingKeys }, [setMovingKeys])
+  React.useEffect(() => {
+    if (movingKeys !== null && !movingShown) setMovingKeysRef.current(null)
+  }, [movingKeys, movingShown])
+  React.useEffect(() => () => setMovingKeysRef.current(null), [])
 
   const armedHint = addingPin
     ? `${t(`adminTour.pinShape.${pendingPinShape ?? 'pin'}`)}：${t('adminTour.clickCanvasToPlace')}`
@@ -289,9 +349,6 @@ export default function TourAnnotationList({
   const drawIntoRow = drawIntoGroup ? rows.find((r) => r.kind === 'group' && r.groupId === drawIntoGroup) : undefined
 
   const toolLabelStyle: React.CSSProperties = { fontSize: 11, fontWeight: 700, opacity: 0.7, minWidth: 48 }
-  const pressedStyle = (on: boolean): React.CSSProperties => (on
-    ? { fontWeight: 700, outline: '2px solid var(--color-brand-600)' }
-    : {})
 
   return (
     <div>
@@ -348,11 +405,16 @@ export default function TourAnnotationList({
           <button type="button" onClick={groupSelected} disabled={selectedItems.length < 2} title={t('adminTour.group.makeTitle')}>
             {t('adminTour.group.make')}
           </button>
+          <button type="button" aria-pressed={isMoving(selected)} onClick={() => toggleMoving(selected)} style={pressedStyle(isMoving(selected))}>
+            {t('adminTour.annot.moveButton')}
+          </button>
           <button type="button" onClick={() => onCopyToNext(selected)} disabled={!hasNext} title={hasNext ? undefined : t('adminTour.annot.noNextStep')}>
             {t('adminTour.copyToNextStep')}
           </button>
           <button type="button" onClick={deleteSelected}>{t('adminTour.annot.deleteSelected')}</button>
           <button type="button" onClick={() => setSelectedKeys([])}>{t('adminTour.annot.clearSelection')}</button>
+          {/* One row's own button says it on that row. */}
+          {selected.length > 1 && isMoving(selected) && <MovingHint t={t} />}
         </div>
       )}
 
@@ -374,6 +436,8 @@ export default function TourAnnotationList({
               isBottom: i === rows.length - 1,
               onToggleSelected: () => toggleSelected(row.key),
               onMove: (m: LayerMove) => moveRow(row.key, m),
+              moving: isMoving([row.key]),
+              onToggleMoving: () => toggleMoving([row.key]),
               onHover: hover,
             }
             if (row.kind === 'group') {
@@ -398,8 +462,10 @@ export default function TourAnnotationList({
                     if (drawIntoGroup === row.groupId) setDrawIntoGroup(null)
                     setOpenKey(null)
                   }}
-                  onRecolor={(c) => setEditState({ ...editState, ...recolorGroup(pins, shapes, row.groupId, c) })}
+                  onRecolor={(c) => recolor(row.groupId, c)}
                   onDrawInto={() => setDrawIntoGroup(drawIntoGroup === row.groupId ? null : row.groupId)}
+                  isMoving={isMoving}
+                  toggleMoving={toggleMoving}
                   onLeave={(member) => {
                     commit(leaveGroup(pins, shapes, member.kind, member.item.id))
                     if (openKey === member.key) setOpenKey(null)
@@ -480,6 +546,8 @@ type RowCommon = {
   isBottom: boolean
   onToggleSelected: () => void
   onMove: (m: LayerMove) => void
+  moving: boolean
+  onToggleMoving: () => void
   onHover: (key: string | null) => void
 }
 
@@ -537,7 +605,7 @@ function ItemDetails({ t, row, updatePin, updateShape, pixelSize, lengthEstimate
 
 function AnnotationRowItem({
   t, row, first, selected, open, hasNext, isTop, isBottom,
-  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, onHover, ...details
+  onToggleSelected, onToggleOpen, onDelete, onMove, moving, onToggleMoving, onCopyToNext, onHover, ...details
 }: RowCommon & DetailProps & {
   row: ItemRow
   open: boolean
@@ -564,6 +632,7 @@ function AnnotationRowItem({
         <button type="button" onClick={onToggleOpen} aria-expanded={open} aria-controls={detailsId} style={toggleStyle}>
           <ItemSummary t={t} row={row} open={open} />
         </button>
+        <MoveButton t={t} number={row.number} on={moving} onToggle={onToggleMoving} />
         <button
           type="button"
           onClick={onDelete}
@@ -574,6 +643,7 @@ function AnnotationRowItem({
           ✕
         </button>
       </div>
+      {moving && <MovingHint t={t} style={{ padding: '0 8px 6px 36px' }} />}
 
       {open && (
         <div id={detailsId} style={{ padding: '2px 8px 10px 36px', display: 'grid', gap: 8 }}>
@@ -599,8 +669,8 @@ function AnnotationRowItem({
 
 function GroupRowItem({
   t, row, first, selected, open, hasNext, isTop, isBottom, openKey, setOpenKey, drawingInto,
-  onToggleSelected, onToggleOpen, onDelete, onMove, onCopyToNext, onUngroup, onRecolor, onDrawInto,
-  onLeave, onDeleteMember, onCopyMemberToNext, onHover, ...details
+  onToggleSelected, onToggleOpen, onDelete, onMove, moving, onToggleMoving, onCopyToNext, onUngroup, onRecolor, onDrawInto,
+  isMoving, toggleMoving, onLeave, onDeleteMember, onCopyMemberToNext, onHover, ...details
 }: RowCommon & DetailProps & {
   row: GroupRow
   open: boolean
@@ -613,6 +683,9 @@ function GroupRowItem({
   onUngroup: () => void
   onRecolor: (color: string) => void
   onDrawInto: () => void
+  // The members' own Move buttons (row keys, as for the list's rows).
+  isMoving: (keys: readonly string[]) => boolean
+  toggleMoving: (keys: readonly string[]) => void
   onLeave: (member: ItemRow) => void
   onDeleteMember: (member: ItemRow) => void
   onCopyMemberToNext: (member: ItemRow) => void
@@ -647,6 +720,7 @@ function GroupRowItem({
           </span>
           <span aria-hidden style={{ flexShrink: 0, opacity: 0.6 }}>{open ? '▾' : '▸'}</span>
         </button>
+        <MoveButton t={t} number={row.number} on={moving} onToggle={onToggleMoving} />
         <button
           type="button"
           onClick={onDelete}
@@ -657,6 +731,7 @@ function GroupRowItem({
           ✕
         </button>
       </div>
+      {moving && <MovingHint t={t} style={{ padding: '0 8px 6px 36px' }} />}
 
       {open && (
         <div id={detailsId} style={{ padding: '2px 8px 10px 36px', display: 'grid', gap: 8 }}>
@@ -702,6 +777,8 @@ function GroupRowItem({
                 open={openKey === member.key}
                 hasNext={hasNext}
                 onToggleOpen={() => setOpenKey(openKey === member.key ? row.key : member.key)}
+                moving={isMoving([member.key])}
+                onToggleMoving={() => toggleMoving([member.key])}
                 onLeave={() => onLeave(member)}
                 onDelete={() => onDeleteMember(member)}
                 onCopyToNext={() => onCopyMemberToNext(member)}
@@ -718,14 +795,16 @@ function GroupRowItem({
 }
 
 function MemberRowItem({
-  t, row, first, open, hasNext, onToggleOpen, onLeave, onDelete, onCopyToNext, onHover, ...details
+  t, row, first, open, hasNext, moving, onToggleOpen, onToggleMoving, onLeave, onDelete, onCopyToNext, onHover, ...details
 }: DetailProps & {
   t: T
   row: ItemRow
   first: boolean
   open: boolean
   hasNext: boolean
+  moving: boolean
   onToggleOpen: () => void
+  onToggleMoving: () => void
   onLeave: () => void
   onDelete: () => void
   onCopyToNext: () => void
@@ -744,6 +823,7 @@ function MemberRowItem({
         <button type="button" onClick={onToggleOpen} aria-expanded={open} aria-controls={detailsId} style={toggleStyle}>
           <ItemSummary t={t} row={row} open={open} />
         </button>
+        <MoveButton t={t} number={row.number} on={moving} onToggle={onToggleMoving} />
         <button
           type="button"
           onClick={onLeave}
@@ -763,6 +843,7 @@ function MemberRowItem({
           ✕
         </button>
       </div>
+      {moving && <MovingHint t={t} style={{ padding: '0 8px 6px 30px' }} />}
       {open && (
         <div id={detailsId} style={{ padding: '2px 8px 10px 30px', display: 'grid', gap: 8 }}>
           <ItemDetails t={t} row={row} {...details} />

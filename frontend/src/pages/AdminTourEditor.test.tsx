@@ -24,6 +24,9 @@ const api = vi.hoisted(() => ({
 // The viewer's pending pin, settable per test, and the arguments the editor
 // last gave the viewer (its canvas callbacks).
 const pin = vi.hoisted(() => ({ current: null as null | { x: number; y: number }, set: vi.fn() }))
+const moving = vi.hoisted(() => ({ set: vi.fn(), keys: null as string[] | null }))
+// The canvas modes the editor left, and whether a drag is under way on it.
+const canvas = vi.hoisted(() => ({ addingPin: vi.fn(), addingShape: vi.fn(), dragging: false }))
 const viewerArgs = vi.hoisted(() => ({ current: null as null | Record<string, any> }))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
@@ -39,9 +42,12 @@ vi.mock('../hooks/useTourViewer', () => {
     get pendingPin() { return pin.current },
     setPendingPin: (...a: unknown[]) => pin.set(...a),
     addingPin: false,
-    setAddingPin: noop,
+    setAddingPin: (...a: unknown[]) => canvas.addingPin(...a),
     addingShape: null,
-    setAddingShape: noop,
+    setAddingShape: (...a: unknown[]) => canvas.addingShape(...a),
+    get moving() { return moving.keys },
+    setMoving: (...a: unknown[]) => moving.set(...a),
+    isDragging: () => canvas.dragging,
     cancelDraft: noop,
     jumpToStep: noop,
     rememberAppliedView: noop,
@@ -50,7 +56,10 @@ vi.mock('../hooks/useTourViewer', () => {
   }
   return { useTourViewer: (args: Record<string, any>) => { viewerArgs.current = args; return viewer } }
 })
-vi.mock('../components/admin/TourAssetsPanel', () => ({ default: () => null }))
+const assetsPanel = vi.hoisted(() => ({ current: null as null | Record<string, any> }))
+vi.mock('../components/admin/TourAssetsPanel', () => ({
+  default: (props: Record<string, any>) => { assetsPanel.current = props; return null },
+}))
 
 import { I18nProvider } from '../lib/i18n'
 import { ApiCodeError, RateLimitError } from '../lib/api'
@@ -104,6 +113,7 @@ beforeEach(() => {
 afterEach(() => {
   pin.current = null
   viewerArgs.current = null
+  canvas.dragging = false
   cleanup()
   vi.resetAllMocks()
 })
@@ -438,20 +448,6 @@ describe('AdminTourEditor save bar', () => {
     expect(screen.getByRole('region', { name: 'Save step' }).textContent).toContain('Editing 1. (unlabeled)')
   })
 
-  it('keeps the other steps closed while a save is out', async () => {
-    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1), step(2, 2)]))
-    api.adminUpdateStep.mockReturnValue(new Promise(() => {}))
-    mount()
-    await screen.findByText('2. Step 2')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
-    const other = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement
-    expect(other.disabled).toBe(false)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Renamed' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
-    expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
   it('saves a colour still being typed as a code when Ctrl+S is pressed in its box', async () => {
     const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
     api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
@@ -503,34 +499,6 @@ describe('AdminTourEditor save bar', () => {
     fireEvent.blur(box)
     expect(leaving()).toBe(true)
     expect(bar.textContent).toContain('Unsaved changes')
-  })
-
-  it('keeps a colour code typed while a save is out, instead of closing over it', async () => {
-    const pinned = { ...step(1, 1), pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: 'Tumour', z: 0, group_id: '' }] }
-    api.adminGetTour.mockResolvedValue(detail(5, [pinned]))
-    let finish!: (v: unknown) => void
-    api.adminUpdateStep.mockReturnValue(new Promise((r) => { finish = r }))
-    mount()
-    await screen.findByText('1. Step 1')
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    fireEvent.click(screen.getAllByRole('button', { expanded: false }).find((b) => b.textContent?.includes('Tumour'))!)
-    const box = screen.getByRole('textbox', { name: 'Pick a custom color' }) as HTMLInputElement
-    box.focus()
-    fireEvent.change(box, { target: { value: '#00ff00' } })
-    fireEvent.keyDown(box, { key: 's', ctrlKey: true })
-    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
-    expect(api.adminUpdateStep.mock.calls[0][2].pins[0].color).toBe('#00ff00')
-    // Back in the box while the save is out, another code typed.
-    expect(document.activeElement).toBe(box)
-    fireEvent.change(box, { target: { value: '#0000ff' } })
-    await act(async () => {
-      finish({ step: { ...pinned, pins: [{ ...pinned.pins[0], color: '#00ff00' }], revision: 2 }, revision: 2 })
-    })
-    // Saved, and still open with the code in its box: not closed over it.
-    expect(await screen.findByText('Step saved. Changes made while it was saving are still open in the editor and not saved yet.')).toBeTruthy()
-    const still = screen.getByRole('textbox', { name: 'Pick a custom color' }) as HTMLInputElement
-    expect(still.value).toBe('#0000ff')
-    expect(screen.getByRole('region', { name: 'Save step' }).textContent).toContain('Unsaved changes')
   })
 
   it('stops counting a typed colour code once its box is gone', async () => {
@@ -755,6 +723,234 @@ describe('AdminTourEditor annotations picked on the canvas', () => {
     expect([...viewerArgs.current!.hoverKeys].sort()).toEqual(['shape:s1', 'shape:s2'])
     fireEvent.mouseLeave(groupRow)
     expect(viewerArgs.current!.hoverKeys).toEqual([])
+  })
+})
+
+describe('AdminTourEditor annotations moved on the canvas', () => {
+  const line = {
+    id: 's1', kind: 'line' as const, x: 0, y: 0, w: 10, h: 20, stroke_color: 'red', fill_enabled: false, fill_opacity: 0.2,
+    points: [{ x: 0, y: 0 }, { x: 10, y: 20 }], smoothing: true, label: '', label_position: 'above' as const, z: 0, group_id: '',
+  }
+  const annotated = (): TourStep => ({
+    ...step(1, 1),
+    pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: '' }],
+    shapes_l0: [line],
+  })
+  async function openStep() {
+    api.adminGetTour.mockResolvedValue(detail(5, [annotated(), step(2, 2)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+  }
+
+  it('counts a move as an unsaved change, and saves the step with it', async () => {
+    await openStep()
+    api.adminUpdateStep.mockResolvedValue({ step: annotated(), revision: 2 })
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull()
+    act(() => { viewerArgs.current!.onMoveAnnotations(['shape:s1'], 100, -50) })
+    expect(screen.getByText(/Unsaved changes/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+    const payload = api.adminUpdateStep.mock.calls[0][2]
+    expect(payload.shapes_l0).toEqual([{ ...line, x: 100, y: -50, points: [{ x: 100, y: -50 }, { x: 110, y: -30 }] }])
+    expect(payload.pins).toEqual(annotated().pins)
+  })
+
+  it('shows the edited step again before moving one of its annotations', async () => {
+    await openStep()
+    // Another step picked to look at.
+    fireEvent.click(screen.getByText('2. Step 2'))
+    expect(viewerArgs.current!.selectedStep.id).toBe(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Move #1' }))
+    expect(moving.set).toHaveBeenLastCalledWith(['pin:p1'])
+    expect(viewerArgs.current!.selectedStep.id).toBe(1)
+  })
+
+  it('shows the slide under a move cursor while the mode is armed', async () => {
+    const canvas = () => document.querySelector<HTMLElement>('.osd-with-adjust')!
+    moving.keys = ['pin:p1']
+    try {
+      await openStep()
+      expect(canvas().style.cursor).toBe('move')
+      expect(screen.getByRole('button', { name: 'Move #1' }).getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      moving.keys = null
+    }
+    cleanup()
+    await openStep()
+    expect(canvas().style.cursor).toBe('')
+  })
+
+  it('leaves the move mode as the step is closed', async () => {
+    await openStep()
+    moving.set.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(moving.set).toHaveBeenCalledWith(null)
+  })
+
+  it('leaves the move mode as the step is reloaded after a conflict', async () => {
+    await openStep()
+    api.adminUpdateStep.mockRejectedValue(
+      new ApiCodeError('adminTour.apiErr.stepConflict', undefined, { ...annotated(), label: 'Theirs', revision: 3 }),
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Mine' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const reload = await screen.findByRole('button', { name: 'Reload (discard my changes)' })
+    moving.set.mockClear()
+    fireEvent.click(reload)
+    await waitFor(() => expect(moving.set).toHaveBeenCalledWith(null))
+  })
+})
+
+describe('AdminTourEditor locked while a step save is out', () => {
+  const pinned = (): TourStep => ({
+    ...step(1, 1),
+    pins: [{ id: 'p1', x: 5, y: 5, shape: 'pin', color: 'red', rotation_deg: 0, label: 'Tumour', z: 1_000_000, group_id: '' }],
+  })
+  const button = (name: string, i = 0) => screen.getAllByRole('button', { name })[i] as HTMLButtonElement
+  const label = () => screen.getByRole('textbox', { name: 'Label' }) as HTMLInputElement
+  // A disabled fieldset stops its controls in a browser, not in jsdom.
+  const formLocked = () => label().closest('fieldset')!.disabled
+  let answer: { ok: (v: unknown) => void; fail: (e: unknown) => void }
+  // Step 1 open, its label changed, and Save pressed.
+  async function saveOut() {
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned(), step(2, 2), step(3, 3)]))
+    api.adminUpdateStep.mockReturnValue(new Promise((ok, fail) => { answer = { ok, fail } }))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(button('Edit'))
+    fireEvent.change(label(), { target: { value: 'Mine' } })
+    expect(formLocked()).toBe(false)
+    fireEvent.click(button('Save'))
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
+  }
+  const landed = () => ({ step: { ...pinned(), label: 'Mine', revision: 2 }, revision: 2 })
+  // Open as it was before the save, every edit kept.
+  function expectUnlocked() {
+    expect(formLocked()).toBe(false)
+    expect(label().value).toBe('Mine')
+    expect(screen.getByText('● Unsaved changes')).toBeTruthy()
+    for (const b of ['Save', 'Cancel', 'Duplicate', 'Insert Step After Selected', 'Edit']) expect(button(b).disabled, b).toBe(false)
+    expect(viewerArgs.current!.onPickAnnotation).toBeTypeOf('function')
+    expect(assetsPanel.current!.insertLocked).toBe(false)
+  }
+
+  it('locks the form, Save and Cancel, the step list and the canvas', async () => {
+    await saveOut()
+    expect(formLocked()).toBe(true)
+    // All of it, the annotation list and the tools too.
+    for (const b of ['Move #1', 'Apply Current View']) expect(button(b).closest('fieldset[disabled]'), b).toBeTruthy()
+    for (const b of ['Saving…', 'Cancel', 'Insert Step After Selected', 'Edit', 'Delete tour']) expect(button(b).disabled, b).toBe(true)
+    // Those of the second step, which all work otherwise.
+    for (const b of ['↑', '↓', 'Duplicate', 'Delete']) expect(button(b, 1).disabled, b).toBe(true)
+    expect(viewerArgs.current!.onPickAnnotation).toBeUndefined()
+    // Nor does an asset go in, which a disabled button alone would not stop.
+    expect(assetsPanel.current!.insertLocked).toBe(true)
+    let inserted: boolean | undefined
+    act(() => { inserted = assetsPanel.current!.onInsertMarkdown('![a](/a.png)') })
+    expect(inserted).toBe(false)
+    // Ctrl+S sends nothing more, and is not left to the browser.
+    expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(false)
+    expect(api.adminUpdateStep).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves every canvas mode as the save goes out', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned()]))
+    api.adminUpdateStep.mockReturnValue(new Promise(() => {}))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    for (const f of [canvas.addingPin, canvas.addingShape, moving.set]) f.mockClear()
+    fireEvent.click(button('Save'))
+    expect(canvas.addingPin).toHaveBeenCalledWith(false)
+    expect(canvas.addingShape).toHaveBeenCalledWith(null)
+    expect(moving.set).toHaveBeenCalledWith(null)
+  })
+
+  it('stays locked until the reload after the save, then closes the step', async () => {
+    await saveOut()
+    let reload!: (v: TourDetail) => void
+    api.adminGetTour.mockReturnValue(new Promise((r) => { reload = r }))
+    await act(async () => { answer.ok(landed()) })
+    expect(formLocked()).toBe(true)
+    await act(async () => { reload(detail(6, [{ ...pinned(), label: 'Mine', revision: 2 }, step(2, 2), step(3, 3)])) })
+    expect(await screen.findByText('Step updated')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Save step' })).toBeNull()
+    expect(button('Edit').disabled).toBe(false)
+    expect(button('Duplicate').disabled).toBe(false)
+  })
+
+  it('unlocks with every edit kept when the save fails', async () => {
+    await saveOut()
+    await act(async () => { answer.fail(new Error('offline')) })
+    expect(await screen.findByText('offline')).toBeTruthy()
+    expectUnlocked()
+  })
+
+  it('unlocks with every edit kept when the step was changed elsewhere', async () => {
+    await saveOut()
+    await act(async () => {
+      answer.fail(new ApiCodeError('adminTour.apiErr.stepConflict', undefined, { ...pinned(), label: 'Theirs', revision: 3 }))
+    })
+    expect(await screen.findByRole('button', { name: 'Overwrite with mine' })).toBeTruthy()
+    expectUnlocked()
+  })
+
+  it('gives a save up after a minute without an answer, and unlocks', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await saveOut()
+      const signal = api.adminUpdateStep.mock.calls[0][4] as AbortSignal
+      await act(async () => { await vi.advanceTimersByTimeAsync(58_000) })
+      expect(formLocked()).toBe(true)
+      expect(signal.aborted).toBe(false)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(signal.aborted).toBe(true)
+      expect(screen.getByText(/No answer from the server within 60 seconds/)).toBeTruthy()
+      expectUnlocked()
+      // It had been saved after all: the next save says so, and offers the choice.
+      api.adminUpdateStep.mockRejectedValue(new ApiCodeError('adminTour.apiErr.stepConflict', undefined, landed().step))
+      fireEvent.click(button('Save'))
+      expect(api.adminUpdateStep.mock.calls[1][3]).toBe(1)
+      expect(await screen.findByRole('button', { name: 'Overwrite with mine' })).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts the reload in the same minute', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await saveOut()
+      await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
+      api.adminGetTour.mockReturnValue(new Promise(() => {}))
+      await act(async () => { answer.ok(landed()) })
+      expect(formLocked()).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(21_000) })
+      // Saved, and said so; open, as after any reload that failed.
+      expect(screen.getByText(RELOAD_FAILED)).toBeTruthy()
+      expect(formLocked()).toBe(false)
+      expect(screen.queryByText('● Unsaved changes')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not save in the middle of a drag, and says why', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [pinned()]))
+    api.adminUpdateStep.mockReturnValue(new Promise(() => {}))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    canvas.dragging = true
+    moving.set.mockClear()
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    expect(screen.getByText('Finish the drag first, then save.')).toBeTruthy()
+    expect(api.adminUpdateStep).not.toHaveBeenCalled()
+    // The drag goes on: its mode is not left.
+    expect(moving.set).not.toHaveBeenCalled()
+    expect(formLocked()).toBe(false)
+    canvas.dragging = false
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(api.adminUpdateStep).toHaveBeenCalledTimes(1))
   })
 })
 

@@ -413,6 +413,7 @@ export async function adminUpdateStep(
   stepId: number,
   payload: Record<string, any>,
   expectedRevision?: ExpectedRevision,
+  signal?: AbortSignal,
 ) {
   return adminSend<{ ok: boolean; revision: number; step: TourStep }>(
     'PATCH',
@@ -420,6 +421,7 @@ export async function adminUpdateStep(
     withRevision(payload, expectedRevision),
     'update step failed',
     EDITOR_FORMAT_HEADERS,
+    signal,
   )
 }
 

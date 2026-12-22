@@ -130,4 +130,22 @@ describe('TourAssetsPanel folding', () => {
     expect(again.container.querySelector('input[type=file]')).toBeNull()
     expect(screen.getByRole('button', { name: 'Tour images (assets) (0)' }).getAttribute('aria-expanded')).toBe('false')
   })
+
+  it('inserts into the open step, except while it is being saved', () => {
+    const onInsertMarkdown = vi.fn(() => true)
+    const show = (insertLocked: boolean) => (
+      <I18nProvider>
+        <TourAssetsPanel
+          tourId={1} tourPublicId="pub1" assets={[{ name: 'a.png', url: '/a.png' }]} setAssets={() => {}} maxBytes={null}
+          onInsertMarkdown={onInsertMarkdown} editorOpen insertLocked={insertLocked}
+        />
+      </I18nProvider>
+    )
+    const { rerender } = render(show(true))
+    const insert = screen.getByRole('button', { name: 'Insert' }) as HTMLButtonElement
+    expect(insert.disabled).toBe(true)
+    rerender(show(false))
+    fireEvent.click(insert)
+    expect(onInsertMarkdown).toHaveBeenCalledWith('![a.png](/a.png)')
+  })
 })

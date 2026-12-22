@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
 import type { EditState } from '../../lib/tourEditHelpers'
@@ -34,6 +34,8 @@ function formElement(props: Partial<React.ComponentProps<typeof TourStepEditForm
         addingShape={null}
         setAddingShape={() => {}}
         cancelDraft={() => {}}
+        movingKeys={null}
+        setMovingKeys={() => {}}
         selectedKeys={[]}
         setSelectedKeys={() => {}}
         openKey={null}
@@ -174,5 +176,16 @@ describe('TourStepEditForm folding', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Annotations (0)' }))
     expect(screen.queryByText(/No annotations yet/)).toBeNull()
     expect(document.querySelector('textarea')).not.toBeNull()
+  })
+})
+
+describe('TourStepEditForm annotations', () => {
+  it('hands the move mode through to the annotation list', () => {
+    const setMovingKeys = vi.fn()
+    const pins = [{ id: 'p1', x: 5, y: 5, shape: 'pin' as const, color: 'red', rotation_deg: 0, label: '', z: 0, group_id: '' }]
+    renderForm({ editState: { ...editState, pins }, movingKeys: ['pin:p1'], setMovingKeys })
+    const move = screen.getByRole('button', { name: 'Move #1', pressed: true })
+    fireEvent.click(move)
+    expect(setMovingKeys).toHaveBeenCalledWith(null)
   })
 })

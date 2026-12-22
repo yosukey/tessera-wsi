@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React, { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nProvider } from '../../lib/i18n'
 import type { PinShape, ShapeKind } from '../../lib/api'
 import type { EditState } from '../../lib/tourEditHelpers'
@@ -31,14 +31,19 @@ function Harness({
   // drops an armed pin) instead of leaving them fixed.
   liveTools = false,
   lengthEstimated = false,
+  // Handed the state's setter, for a change made outside the list.
+  outside = undefined as undefined | { set?: React.Dispatch<React.SetStateAction<EditState | null>> },
 }) {
-  const [editState, setEditState] = useState(initial)
+  const [state, setEditState] = useState<EditState | null>(initial)
+  const editState = state!
+  if (outside) outside.set = setEditState
   const [toolPin, setToolPin] = useState(false)
   const [toolPinShape, setToolPinShape] = useState<PinShape | null>(null)
   const [toolShape, setToolShape] = useState<ShapeKind | null>(addingShape)
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [openKey, setOpenKey] = useState<string | null>(initialOpen)
   const [drawIntoGroup, setDrawIntoGroup] = useState<string | null>(null)
+  const [movingKeys, setMovingKeys] = useState<readonly string[] | null>(null)
   return (
     <I18nProvider>
       <TourAnnotationList
@@ -52,6 +57,8 @@ function Harness({
         addingShape={liveTools ? toolShape : addingShape}
         setAddingShape={liveTools ? (k: ShapeKind | null) => { setToolShape(k); if (k) setToolPin(false) } : () => {}}
         cancelDraft={() => {}}
+        movingKeys={movingKeys}
+        setMovingKeys={(keys) => { setMovingKeys(keys); if (keys) { setToolPin(false); setToolShape(null) } }}
         selectedKeys={selectedKeys}
         setSelectedKeys={setSelectedKeys}
         openKey={openKey}
@@ -64,6 +71,7 @@ function Harness({
         onHoverKey={onHoverKey}
       />
       <span data-testid="tools">{`${toolPin}/${toolPinShape ?? '-'}/${toolShape ?? '-'}`}</span>
+      <span data-testid="moving">{movingKeys?.join(' ') ?? '-'}</span>
       <span data-testid="counts">{`${editState.pins.length}/${editState.shapes_l0.length}`}</span>
       <span data-testid="groups">
         {[...editState.pins, ...editState.shapes_l0].map((a) => `${a.id}=${a.group_id || '-'}`).join(' ')}
@@ -667,5 +675,128 @@ describe('TourAnnotationList colour codes not yet applied', () => {
     fireEvent.blur(box)
     expect(calls).toEqual([true, false])
     expect(screen.getByTestId('colors').textContent).toBe('#12ab34 red blue')
+  })
+})
+
+describe('TourAnnotationList Move buttons', () => {
+  const grouped: EditState = {
+    ...base,
+    pins: [pin('p1', 1_000_000, { label: 'Tumour' })],
+    shapes_l0: [shape('s1', 0, { group_id: 'g1', label: 'Margin' }), shape('s2', 1, { group_id: 'g1' })],
+  }
+  const button = (name: string) => screen.getByRole('button', { name })
+  // The Move buttons that are on (a pressed colour swatch is not one).
+  const pressed = () => screen.queryAllByRole('button', { pressed: true, name: /^Move/ })
+    .map((b) => b.getAttribute('aria-label') ?? b.textContent)
+  const moving = () => screen.getByTestId('moving').textContent
+  const hint = () => screen.queryByText(/Drag anywhere on the slide/)
+
+  it('arms one row at a time, without opening it, and says what to do on that row', () => {
+    render(<Harness />)
+    expect(hint()).toBeNull()
+    fireEvent.click(button('Move #3'))
+    expect(moving()).toBe('shape:s1')
+    expect(pressed()).toEqual(['Move #3'])
+    expect(rows()[2].contains(hint())).toBe(true)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    // Another row's takes over; the same one again calls it off.
+    fireEvent.click(button('Move #1'))
+    expect(moving()).toBe('pin:p2')
+    expect(pressed()).toEqual(['Move #1'])
+    fireEvent.click(button('Move #1'))
+    expect(moving()).toBe('-')
+    expect(hint()).toBeNull()
+  })
+
+  it('moves a group from its row, and one member from the member\'s', () => {
+    render(<Harness initial={grouped} initialOpen="group:g1" />)
+    fireEvent.click(button('Move #2'))
+    expect(moving()).toBe('group:g1')
+    expect(pressed()).toEqual(['Move #2'])
+    fireEvent.click(button('Move #2-2'))
+    expect(moving()).toBe('shape:s1')
+    expect(pressed()).toEqual(['Move #2-2'])
+  })
+
+  it('moves the ticked rows together from the toolbar', () => {
+    render(<Harness initial={grouped} />)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #2' }))
+    const bar = screen.getByRole('toolbar')
+    fireEvent.click(within(bar).getByRole('button', { name: 'Move' }))
+    expect(moving()).toBe('pin:p1 group:g1')
+    expect(pressed()).toEqual(['Move'])
+    expect(bar.contains(hint())).toBe(true)
+    // A row no longer among them: the mode is over, and starts over with the rest.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select #1' }))
+    expect(moving()).toBe('-')
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Move' }))
+    expect(moving()).toBe('group:g1')
+  })
+
+  it('ends the mode when no button shows it on any more', () => {
+    const three: EditState = { ...grouped, pins: [...grouped.pins, pin('p2', 1_000_001), pin('p3', 1_000_002)] }
+    const tick = (n: number) => fireEvent.click(screen.getByRole('checkbox', { name: `Select #${n}` }))
+    const bar = (name: string) => fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name }))
+    const cases: Record<string, () => void> = {
+      cleared: () => bar('Clear selection'),
+      'another ticked': () => tick(3),
+      grouped: () => bar('Group'),
+    }
+    for (const [name, change] of Object.entries(cases)) {
+      const { unmount } = render(<Harness initial={three} />)
+      tick(1); tick(2); bar('Move')
+      expect(moving(), name).toBe('pin:p3 pin:p2')
+      change()
+      expect(moving(), name).toBe('-')
+      unmount()
+    }
+    // A member's, as its group closes; not a row's own as another row opens.
+    render(<Harness initial={three} initialOpen="group:g1" />)
+    const openRow = (key: string) => fireEvent.click(rows().find((r) => r.dataset.annotationKey === key)!.querySelector('[aria-expanded]')!)
+    fireEvent.click(button('Move #4-1'))
+    expect(moving()).toBe('shape:s2')
+    openRow('pin:p1')
+    expect(moving()).toBe('-')
+    fireEvent.click(button('Move #1'))
+    openRow('pin:p2')
+    expect(moving()).toBe('pin:p3')
+  })
+
+  it('ends the mode as the list is folded away', () => {
+    const setMovingKeys = vi.fn()
+    const props = {
+      editState: grouped, setEditState: () => {}, hasNext: false, addingPin: false, setAddingPin: () => {},
+      pendingPinShape: null, setPendingPinShape: () => {}, addingShape: null, setAddingShape: () => {}, cancelDraft: () => {},
+      movingKeys: ['pin:p1'], setMovingKeys, selectedKeys: [], setSelectedKeys: () => {}, openKey: null, setOpenKey: () => {},
+      onCopyToNext: () => {}, drawIntoGroup: null, setDrawIntoGroup: () => {}, pixelSize: { x: 0.25, y: 0.25 }, lengthEstimated: false,
+    }
+    const { unmount } = render(<I18nProvider><TourAnnotationList {...props} /></I18nProvider>)
+    expect(setMovingKeys).not.toHaveBeenCalled()
+    unmount()
+    expect(setMovingKeys.mock.calls).toEqual([[null]])
+  })
+
+  it('applies a colour typed before a drag to the annotation as the drag left it', () => {
+    const outside: { set?: React.Dispatch<React.SetStateAction<EditState | null>> } = {}
+    render(<Harness initial={grouped} initialOpen="pin:p1" outside={outside} />)
+    const box = screen.getByPlaceholderText('#rrggbb')
+    fireEvent.change(box, { target: { value: '#00ff00' } })
+    // One event ends the drag and takes the focus from the box.
+    act(() => {
+      outside.set!((s) => s && { ...s, pins: s.pins.map((p) => ({ ...p, x: 777 })) })
+      fireEvent.blur(box)
+    })
+    let state: EditState | null = null
+    act(() => { outside.set!((s) => { state = s; return s }) })
+    expect(state!.pins[0]).toMatchObject({ x: 777, color: '#00ff00' })
+  })
+
+  it('drops an armed pin tool, with its marker choice', () => {
+    render(<Harness liveTools />)
+    fireEvent.click(screen.getByRole('button', { name: '➤ Arrow' }))
+    expect(screen.getByTestId('tools').textContent).toBe('true/arrow/-')
+    fireEvent.click(button('Move #1'))
+    expect(screen.getByTestId('tools').textContent).toBe('false/-/-')
   })
 })

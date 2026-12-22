@@ -1474,7 +1474,8 @@ const en = {
     'adminTour.stepDuplicatedReorderFailed': ({ error }) => `Step was duplicated but could not be moved to the requested position (${error}). Please reorder it manually.`,
     'adminTour.stepUpdated': 'Step updated',
     'adminTour.stepUpdateFailed': 'Failed to update step',
-    'adminTour.stepUpdatedEditsKept': 'Step saved. Changes made while it was saving are still open in the editor and not saved yet.',
+    'adminTour.finishDragFirst': 'Finish the drag first, then save.',
+    'adminTour.stepSaveTimedOut': ({ seconds }) => `No answer from the server within ${seconds} seconds. Your changes are still open here, but may or may not have been saved. Check the connection and save again.`,
     'adminTour.reloadAfterSaveFailed': ({ error }) => `The change was saved, but reloading the tour failed (${error}). Reload the page to see the latest state.`,
     // Revision conflicts (409): the step / tour changed in another window or
     // by another user after this editor loaded it. The apiErr.* keys are the
@@ -1649,6 +1650,9 @@ const en = {
     'adminTour.section.annotations': 'Annotations',
     'adminTour.annot.select': ({ number }) => `Select #${number}`,
     'adminTour.annot.delete': ({ number }) => `Delete #${number}`,
+    'adminTour.annot.moveButton': 'Move',
+    'adminTour.annot.move': ({ number }) => `Move #${number}`,
+    'adminTour.annot.dragToMove': 'Drag anywhere on the slide to move it (press Move again or Esc to cancel)…',
     'adminTour.annot.empty': 'No annotations yet. Pick a tool above and click or drag on the slide.',
     'adminTour.annot.selectedCount': ({ count }) => `${count} selected`,
     'adminTour.annot.clearSelection': 'Clear selection',
