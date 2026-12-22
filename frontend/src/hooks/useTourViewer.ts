@@ -909,18 +909,21 @@ export function useTourViewer({
       // a press starts a candidate click; a drag past PIN_JITTER_PX from the
       // press, a pinch, or a second pointer landing cancels it. A cancelled
       // release leaves pin mode armed, so the click that follows places it.
-      let pressPos: { x: number; y: number } | null = null
-      let gestureMoved = false
+      // The pointer that moves or lifts must be the one that pressed: `held` is
+      // whether it is still down, for OSD's click names no pointer.
+      let press: { pointer: string; x: number; y: number; moved: boolean; held: boolean } | null = null
       // Whether the press began in the move mode or with a shape tool: its drag
       // never pans, not even once the mode is left (Escape), until a second
       // finger takes over; and the click OSD ends it with picks nothing.
       let pressEdits = false
-      // Whether an event of a kind of pointer is no part of the drag under way: a
-      // palm resting on the screen beside a pen. A pen, for its part, takes over
-      // from the palm that landed before it.
-      const isBesideDrag = (type: string) => {
+      // Whether the touches on the screen are a hand resting there: they landed
+      // before a pen, or while it was down. They stay so until they lift.
+      let palm = false
+      // Whether an event of a kind of pointer is to be ignored: a palm's, or one
+      // beside the drag of another pointer. A pen takes over from anything.
+      const isBeside = (type: string) => {
         const drag = dragRef.current
-        return drag !== null && drag.pointer !== type && type !== 'pen' && (drag.active || drag.pointer === 'pen')
+        return type === 'touch' && palm || type !== 'pen' && drag !== null && drag.active && drag.pointer !== type
       }
       // The drag under way, if it is this event's.
       const dragOf = (ev: any): EditDrag | null => (dragRef.current?.pointer === ev.pointerType ? dragRef.current : null)
@@ -929,9 +932,12 @@ export function useTourViewer({
         return { x: p.x, y: p.y }
       }
       v.addHandler('canvas-press', (ev: any) => {
-        pressPos = { x: ev.position.x, y: ev.position.y }
-        gestureMoved = false
-        if (isBesideDrag(ev.pointerType)) return
+        if (ev.pointerType === 'pen') palm = true
+        // The first touch: none was down before it.
+        else if (ev.pointerType === 'touch') palm = press !== null && press.held && press.pointer === 'pen'
+        if (isBeside(ev.pointerType)) return
+        const { x, y } = ev.position
+        press = { pointer: ev.pointerType, x, y, moved: false, held: true }
         dropDrag()
         const kind = addingShapeRef.current
         // Only the edited step's annotations, and only while it is on screen.
@@ -940,33 +946,39 @@ export function useTourViewer({
         const keys = moves ? movingAnnotationKeys() : null
         if (!kind && !keys?.length) return
         const start = slidePoint(ev.position)
-        dragRef.current = { keys, pointer: ev.pointerType, press: pressPos, start, active: false, dx: 0, dy: 0 }
+        dragRef.current = { keys, pointer: ev.pointerType, press: { x, y }, start, active: false, dx: 0, dy: 0 }
         dragSnapRef.current = shiftHeld(ev)
         freehandRef.current = kind === 'freehand' ? freehandStroke(start, FREEHAND_MIN_SPACING_PX) : null
       })
       v.addHandler('canvas-drag', (ev: any) => {
-        if (pressEdits) ev.preventDefaultAction = true
-        if (gestureMoved) return
+        if (pressEdits || isBeside(ev.pointerType)) ev.preventDefaultAction = true
         // canvas-drag fires on every move while pressed, even 1 px.
-        if (!pressPos || Math.hypot(ev.position.x - pressPos.x, ev.position.y - pressPos.y) > PIN_JITTER_PX) {
-          gestureMoved = true
-        }
+        if (press && press.pointer === ev.pointerType
+          && Math.hypot(ev.position.x - press.x, ev.position.y - press.y) > PIN_JITTER_PX) press.moved = true
       })
-      v.addHandler('canvas-drag-end', (ev: any) => { if (pressEdits) ev.preventDefaultAction = true })
+      v.addHandler('canvas-release', (ev: any) => {
+        if (!press || press.pointer !== ev.pointerType) return
+        // OSD raises no click for a release outside the canvas.
+        if (ev.insideElementReleased === false) press = null
+        else press.held = false
+      })
+      v.addHandler('canvas-drag-end', (ev: any) => {
+        if (pressEdits || isBeside(ev.pointerType)) ev.preventDefaultAction = true
+      })
       // A second finger takes the gesture over: the fingers move the slide, what
       // the first one dragged is dropped, and the mode stays armed for the drag
       // the user makes next. Without this the drag would end where the last
       // finger leaves the canvas.
       const takeOver = (type: string) => {
-        gestureMoved = true
-        if (isBesideDrag(type)) return
+        if (isBeside(type)) return
+        if (press) press.moved = true
         pressEdits = false
         dropDrag()
       }
       v.addHandler('canvas-pinch', (ev: any) => {
         takeOver(ev.pointerType)
         // A palm touching in two places is no pinch.
-        if (isBesideDrag(ev.pointerType)) {
+        if (isBeside(ev.pointerType)) {
           ev.preventDefaultPanAction = true
           ev.preventDefaultZoomAction = true
         }
@@ -984,6 +996,7 @@ export function useTourViewer({
       // screen) ends in a pointercancel, after which OSD raises no release: drop
       // what it dragged then.
       const onPointerCancel = (e: Event) => {
+        if (press?.pointer === (e as PointerEvent).pointerType) press = null
         if (dragOf(e)) dropDrag()
       }
       v.element.addEventListener('pointercancel', onPointerCancel, true)
@@ -993,9 +1006,11 @@ export function useTourViewer({
       }
 
       v.addHandler('canvas-click', (ev: any) => {
-        const isClick = pressPos !== null && !gestureMoved
-        pressPos = null
-        if (!isClick) return
+        // The pointer that pressed is still down: a palm lifted beside it.
+        if (!press || press.held) return
+        const { moved } = press
+        press = null
+        if (moved) return
         if (!addingPinRef.current) {
           // Outside the drawing modes a click on an annotation of the edited
           // step picks it (the list opens its row); elsewhere it does nothing.
@@ -1168,7 +1183,7 @@ export function useTourViewer({
       // Hold the digital-zoom cap on every zoom event (pinch/wheel can
       // overshoot maxZoomPixelRatio), same as the public viewers.
       const detachZoomClamp = attachZoomClamp(v)
-      const detachRotate = attachTwoFingerRotate(v, () => isBesideDrag('touch'))
+      const detachRotate = attachTwoFingerRotate(v, () => isBeside('touch'))
       // No mirror-image slide from a stray ``f`` key.
       const detachNoFlip = attachNoFlipKey(v)
 

@@ -138,13 +138,18 @@ function baseArgs(over: Partial<HookArgs> = {}): HookArgs {
 
 // As OSD ends a drag: a release, which carries Shift in the browser event only,
 // then a drag-end (returned). canvas-click follows, where a test needs it.
+// `clicked` ends a press without a drag.
 function letGo(v: FakeViewer, { shift, ...ev }: { position: { x: number; y: number }; shift?: boolean; pointerType?: string }) {
   v.fire('canvas-release', { ...ev, originalEvent: { shiftKey: !!shift } })
   return v.fire('canvas-drag-end', { ...ev, shift: !!shift })
 }
+function clicked(v: FakeViewer, ev: { position: { x: number; y: number }; quick?: boolean; pointerType?: string }) {
+  v.fire('canvas-release', { position: ev.position, pointerType: ev.pointerType })
+  return v.fire('canvas-click', ev)
+}
 // The DOM events the hook listens for itself.
-const touchEvent = (v: FakeViewer, type: 'pointerdown' | 'pointercancel', isPrimary: boolean) =>
-  v.element.dispatchEvent(Object.assign(new Event(type), { isPrimary, pointerType: 'touch' }))
+const touchEvent = (v: FakeViewer, type: 'pointerdown' | 'pointercancel', isPrimary: boolean, pointerType = 'touch') =>
+  v.element.dispatchEvent(Object.assign(new Event(type), { isPrimary, pointerType }))
 
 // Mount, wait for the viewer to be built, and let it "open".
 async function mount(args: HookArgs) {
@@ -172,7 +177,7 @@ describe('useTourViewer pin placement', () => {
   // from a click by what happened since the press.
   function click(v: FakeViewer, x: number, y: number, quick = true) {
     v.fire('canvas-press', { position: { x, y } })
-    v.fire('canvas-click', { position: { x, y }, quick })
+    clicked(v, { position: { x, y }, quick })
   }
 
   it('places a pin on a click, not at the end of a pan or a pinch', async () => {
@@ -182,18 +187,18 @@ describe('useTourViewer pin placement', () => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
       v.fire('canvas-drag', { position: { x: 20, y: 30 } })
       v.fire('canvas-drag', { position: { x: 30, y: 40 } })
-      v.fire('canvas-click', { position: { x: 30, y: 40 }, quick: false })
+      clicked(v, { position: { x: 30, y: 40 }, quick: false })
     })
     // A short, fast flick still counts as a pan, whatever OSD's quick says.
     act(() => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
       v.fire('canvas-drag', { position: { x: 30, y: 0 } })
-      v.fire('canvas-click', { position: { x: 30, y: 0 }, quick: true })
+      clicked(v, { position: { x: 30, y: 0 }, quick: true })
     })
     act(() => {
       v.fire('canvas-press', { position: { x: 10, y: 10 } })
       v.fire('canvas-pinch', {})
-      v.fire('canvas-click', { position: { x: 12, y: 12 }, quick: false })
+      clicked(v, { position: { x: 12, y: 12 }, quick: false })
     })
     expect(onAddPin).not.toHaveBeenCalled()
     // Still armed, so the click the user then makes drops the pin.
@@ -218,7 +223,7 @@ describe('useTourViewer pin placement', () => {
       v.fire('canvas-press', { position: { x: 50, y: 50 } })
       v.fire('canvas-drag', { position: { x: 54, y: 53 } })
       v.fire('canvas-drag', { position: { x: 57, y: 51 } })
-      v.fire('canvas-click', { position: { x: 57, y: 51 }, quick: false })
+      clicked(v, { position: { x: 57, y: 51 }, quick: false })
     })
     expect(onAddPin).toHaveBeenCalledTimes(2)
     expect(onAddPin).toHaveBeenLastCalledWith(57, 51)
@@ -233,12 +238,89 @@ describe('useTourViewer pin placement', () => {
       v.element.dispatchEvent(Object.assign(new Event('pointerdown'), { isPrimary: true, pointerType: 'touch' }))
       v.fire('canvas-press', { position: { x: 10, y: 10 } })
       v.element.dispatchEvent(Object.assign(new Event('pointerdown'), { isPrimary: false, pointerType: 'touch' }))
-      v.fire('canvas-click', { position: { x: 10, y: 10 }, quick: true })
+      clicked(v, { position: { x: 10, y: 10 }, quick: true })
     })
     expect(onAddPin).not.toHaveBeenCalled()
     expect(latest.addingPin).toBe(true)
     act(() => click(v, 10, 20))
     expect(onAddPin).toHaveBeenCalledWith(10, 20)
+  })
+
+  // What OSD raises for a hand resting on the screen, around a pen's tap.
+  const pen = (v: FakeViewer, name: string, x = 10, y = 20) => v.fire(name, { position: { x, y }, pointerType: 'pen' })
+  const hand = (v: FakeViewer, name: string, x: number) => v.fire(name, { position: { x, y: 500 }, pointerType: 'touch' })
+  it.each([
+    ['there first, and shifting', (v: FakeViewer) => {
+      hand(v, 'canvas-press', 300); hand(v, 'canvas-drag', 320); pen(v, 'canvas-press'); hand(v, 'canvas-drag', 330)
+    }],
+    ['landing after the pen', (v: FakeViewer) => {
+      pen(v, 'canvas-press'); hand(v, 'canvas-press', 300); hand(v, 'canvas-drag', 320)
+    }],
+    ['in two places', (v: FakeViewer) => {
+      hand(v, 'canvas-press', 300); pen(v, 'canvas-press'); touchEvent(v, 'pointerdown', false); hand(v, 'canvas-pinch', 300)
+    }],
+    ['lifting before the pen', (v: FakeViewer) => {
+      hand(v, 'canvas-press', 300); pen(v, 'canvas-press'); hand(v, 'canvas-release', 300); hand(v, 'canvas-click', 300)
+    }],
+    ['taken away by the browser', (v: FakeViewer) => {
+      hand(v, 'canvas-press', 300); pen(v, 'canvas-press'); touchEvent(v, 'pointercancel', true)
+    }],
+  ])('places a pin where the pen taps, with a hand %s', async (_, around) => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingPin(true))
+    act(() => { around(v) })
+    expect(onAddPin).not.toHaveBeenCalled()
+    act(() => { pen(v, 'canvas-release'); pen(v, 'canvas-click') })
+    expect(onAddPin.mock.calls).toEqual([[10, 20]])
+    expect(latest.addingPin).toBe(false)
+    // The hand lifts later: armed again meanwhile, it places nothing.
+    act(() => latest.setAddingPin(true))
+    act(() => { hand(v, 'canvas-release', 330); hand(v, 'canvas-click', 330) })
+    expect(onAddPin).toHaveBeenCalledTimes(1)
+    act(() => { hand(v, 'canvas-press', 40); hand(v, 'canvas-release', 40); hand(v, 'canvas-click', 40) })
+    expect(onAddPin).toHaveBeenLastCalledWith(40, 500)
+  })
+
+  it('keeps the slide still under a hand while the pen taps', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingPin(true))
+    const seen: unknown[] = []
+    act(() => {
+      pen(v, 'canvas-press'); hand(v, 'canvas-press', 300)
+      seen.push(hand(v, 'canvas-drag', 320).preventDefaultAction)
+      expect(v.fire('canvas-pinch', { pointerType: 'touch' })).toMatchObject({ preventDefaultPanAction: true, preventDefaultZoomAction: true })
+      pen(v, 'canvas-release'); pen(v, 'canvas-click')
+      seen.push(hand(v, 'canvas-drag', 330).preventDefaultAction, hand(v, 'canvas-drag-end', 330).preventDefaultAction)
+    })
+    expect(seen).toEqual([true, true, true])
+    // A pen dragged with the pin tool pans, as a finger does, and places nothing.
+    onAddPin.mockClear()
+    act(() => latest.setAddingPin(true))
+    let panned: Record<string, unknown> = {}
+    act(() => { pen(v, 'canvas-press'); panned = pen(v, 'canvas-drag', 60); pen(v, 'canvas-release', 60); pen(v, 'canvas-click', 60) })
+    expect(panned.preventDefaultAction).toBe(false)
+    expect(onAddPin).not.toHaveBeenCalled()
+    expect(latest.addingPin).toBe(true)
+  })
+
+  it('takes a finger for a finger again once the browser took the pen away', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingPin(true))
+    act(() => { pen(v, 'canvas-press'); touchEvent(v, 'pointercancel', true, 'pen') })
+    act(() => { hand(v, 'canvas-press', 40); hand(v, 'canvas-release', 40); hand(v, 'canvas-click', 40) })
+    expect(onAddPin.mock.calls).toEqual([[40, 500]])
+  })
+
+  it('places no pin by a hand lifted after the pen left the slide', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingPin(true))
+    act(() => {
+      hand(v, 'canvas-press', 300); pen(v, 'canvas-press', 2, 20)
+      // Let go outside, for which OSD raises no click.
+      v.fire('canvas-release', { position: { x: -2, y: 20 }, pointerType: 'pen', insideElementReleased: false })
+      hand(v, 'canvas-release', 300); hand(v, 'canvas-click', 300)
+    })
+    expect(onAddPin).not.toHaveBeenCalled()
   })
 
   it('ignores clicks while not in pin mode', async () => {
@@ -354,8 +436,7 @@ describe('useTourViewer shape drawing', () => {
     act(() => latest.setAddingShape(kind))
     act(() => {
       v.fire('canvas-press', { position: { x: 10, y: 10 } })
-      v.fire('canvas-release', { position: { x: 10, y: 10 } })
-      v.fire('canvas-click', { position: { x: 10, y: 10 }, quick: true })
+      clicked(v, { position: { x: 10, y: 10 }, quick: true })
     })
     expect(latest.addingShape).toBe(kind)
     act(() => {
@@ -463,11 +544,26 @@ describe('useTourViewer shape drawing', () => {
     const { id: _, ...shape } = onAddShape.mock.calls[0][0]
     expect(shape).toEqual(alone)
     expect(latest.addingShape).toBeNull()
-    expect(twist.ignored!()).toBe(false)
-    // Nor does what is left of the hand pan or draw.
+    // Nor does what is left of the hand pan, turn or draw.
     act(() => { slid = palm.drag(310, 300); palm.release(310, 300) })
     expect(slid.preventDefaultAction).toBe(true)
+    expect(twist.ignored!()).toBe(true)
     expect(onAddShape).toHaveBeenCalledTimes(1)
+    // A finger that lands after it has lifted is a finger again.
+    act(() => { palm.press(300, 300); slid = palm.drag(320, 300) })
+    expect(slid.preventDefaultAction).toBe(false)
+    expect(twist.ignored!()).toBe(false)
+  })
+
+  it('draws by the mouse alone, whatever touches the screen beside it', async () => {
+    const { v } = await mount(baseArgs())
+    act(() => latest.setAddingShape('rect'))
+    const mouse = contact(v, 'mouse')
+    const finger = contact(v, 'touch')
+    act(() => { mouse.press(0, 0); mouse.drag(20, 25); finger.press(300, 300); finger.drag(320, 310); finger.release(320, 310) })
+    expect(onAddShape).not.toHaveBeenCalled()
+    act(() => { mouse.drag(40, 60); mouse.release(40, 60) })
+    expect(onAddShape.mock.calls[0][0]).toMatchObject({ x: 0, y: 0, w: 40, h: 60 })
   })
 
   it.each(KINDS)('drops the draft of a %s when the browser takes the touch away', async (kind) => {
@@ -648,7 +744,7 @@ describe('useTourViewer canvas and list linkage', () => {
   }
   const click = (v: FakeViewer, x: number, y: number, extra: Record<string, unknown> = {}) => {
     v.fire('canvas-press', { position: { x, y } })
-    return v.fire('canvas-click', { position: { x, y }, quick: true, ...extra })
+    return clicked(v, { position: { x, y }, quick: true, ...extra })
   }
 
   it('picks the annotation clicked on the edited step', async () => {
@@ -688,7 +784,7 @@ describe('useTourViewer canvas and list linkage', () => {
     act(() => {
       v.fire('canvas-press', { position: { x: 0, y: 0 } })
       v.fire('canvas-drag', { position: { x: 100, y: 82 } })
-      v.fire('canvas-click', { position: { x: 100, y: 82 }, quick: false })
+      clicked(v, { position: { x: 100, y: 82 }, quick: false })
     })
     act(() => latest.setAddingShape('rect'))
     act(() => click(v, 100, 82))
@@ -945,7 +1041,7 @@ describe('useTourViewer moving annotations', () => {
   it('takes a click, or one that wobbles, for no move and stays armed', async () => {
     const { v } = await mount(editing())
     act(() => latest.setMoving(['pin:p1']))
-    act(() => { press(v, 100, 90); v.fire('canvas-click', { position: { x: 100, y: 90 }, quick: true }) })
+    act(() => { press(v, 100, 90); clicked(v, { position: { x: 100, y: 90 }, quick: true }) })
     let ev: Record<string, unknown> = {}
     act(() => { press(v, 100, 90); ev = drag(v, 103, 93); release(v, 103, 93) })
     expect(ev.preventDefaultAction).toBe(true)
