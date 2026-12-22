@@ -2441,32 +2441,6 @@ async def test_refresh_slide_status_ignores_a_room_that_moved_on():
     assert f.sent == [] and mgr.get(sid).slide_unavailable is False
 
 
-async def test_follower_joining_an_unpublished_slide_gets_the_notice():
-    """The publish check runs before the follower's hello is read, so the
-    slide can be unpublished (and the notice sent) between the two. The
-    follower seated afterwards missed it and must be sent it on attach."""
-    mgr = RoomManager()
-    sid = await mgr.create(slide_id=7, owner_user_id=1)
-    p = FakeWS()
-    await mgr.attach_presenter(sid, user_id=1, send=p.send, close=p.close)
-    await mgr.broadcast_view(sid, {"type": "view", "slide_id": 7})
-
-    async def join() -> FakeWS:
-        ws = FakeWS()
-        await mgr.attach_follower(sid, ip="1", ua="", name=None, hostname=None,
-                                  send=ws.send, close=ws.close)
-        return ws
-
-    await mgr.refresh_slide_status(sid, 7, published=False, listed=False)
-    # After the view: a view of another slide clears the client's banner.
-    during = await join()
-    assert during.types_sent() == ["view", "notice"]
-    assert during.sent[-1] == {"type": "notice", "code": "slide_unavailable"}
-
-    await mgr.refresh_slide_status(sid, 7, published=True, listed=True)
-    assert (await join()).types_sent() == ["view"]
-
-
 async def test_late_hello_fills_in_an_anonymous_follower_once():
     mgr = RoomManager()
     sid = await mgr.create(slide_id=1, owner_user_id=1)

@@ -1266,7 +1266,6 @@ class RoomManager:
                 if room.presenter is None and room.presenter_absent_notified
                 else None
             )
-            slide_unavailable = room.slide_unavailable
         if last_view is not None:
             await _safe_send(send, last_view)
         if last_cursor is not None:
@@ -1278,12 +1277,6 @@ class RoomManager:
                 "present": False,
                 "grace_seconds": int(round(remaining)),
             })
-        if slide_unavailable:
-            # Unpublished after this follower passed the join's publish check
-            # but before it was registered here, so it missed the notice, which
-            # refresh_slide_status sends only once. After the view: the client
-            # drops the notice on a view of another slide.
-            await _safe_send(send, {"type": "notice", "code": "slide_unavailable"})
         # Join goes through the debounce too: one client can join and leave a
         # room hundreds of times within the nginx upgrade burst, and an O(N)
         # audience frame per event would overflow the presenter's bounded

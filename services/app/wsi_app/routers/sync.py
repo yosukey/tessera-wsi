@@ -1955,8 +1955,8 @@ def _slide_status(slide_id: int) -> tuple:
 
 
 async def _refresh_room_slide(sid: str) -> None:
-    """One slide-status re-check of a room (see _presenter_reauth_loop). A
-    failed read is logged and left to the next interval."""
+    """One slide-status re-check of a room (see _presenter_reauth_loop and
+    _run_follower). A failed read is logged and left to the next interval."""
     room = manager.get(sid)
     if room is None:
         return
@@ -2035,7 +2035,7 @@ async def _run_follower(
     if res is None:
         await bridge.close(CLOSE_NOT_FOUND, "session not found")
         return
-    _room, meta = res
+    room, meta = res
     # Tell the client it is seated. The server accepts every upgrade before
     # its checks, so a refusal (4503, 1013, ...) still opens the socket first:
     # the client reports itself connected only on a frame like this one, which
@@ -2054,6 +2054,16 @@ async def _run_follower(
     # IP filter.
     stop_reauth = _start_viewer_reauth(ws, bridge, admission or _WsAdmission())
     try:
+        if room.slide_unavailable:
+            # The room has its slide down as unpublished, yet sync_ws's check
+            # just let this follower in. Either the slide was unpublished while
+            # the hello was awaited, and the one notice went out before this
+            # follower was registered, or it is published again and the room
+            # hears of it only at the presenter's next re-check. Look again:
+            # that clears the notice for everyone if the slide is back.
+            await _refresh_room_slide(sid)
+            if room.slide_unavailable:
+                await bridge.send({"type": "notice", "code": "slide_unavailable"})
         await _ws_main_loop(ws, bridge, sid, role="follower", follower_id=meta.id)
     finally:
         await stop_reauth()
