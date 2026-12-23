@@ -8,9 +8,11 @@ backup/export endpoints use the identical resolve_staff_user check.
 """
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from wsi_app.auth import create_token
 from wsi_app.db import SessionLocal
-from wsi_app.models import Slide, User
+from wsi_app.models import AuditLog, Slide, User
 
 
 def _admin_with_slide(db_session) -> tuple[User, Slide]:
@@ -163,3 +165,37 @@ def test_unbound_download_token_is_refused(client, db_session, attach_wsi):
     )
     r = client.get(f"/api/admin/slides/{slide.id}/download?t={unbound}")
     assert r.status_code == 401
+
+
+def _query_url(client, admin, slide) -> str:
+    r = client.post(
+        f"/api/admin/slides/{slide.id}/download_url",
+        headers={"Authorization": f"Bearer {create_token(admin)}"},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["url"]
+
+
+def test_query_token_dies_when_the_account_is_no_longer_an_admin(client, db_session, attach_wsi):
+    """Only an admin can mint one, so only an admin's may be honoured: a
+    restored or hand-edited database can change a role without touching
+    token_version."""
+    admin, slide = _admin_with_slide(db_session)
+    attach_wsi(slide)
+    url = _query_url(client, admin, slide)
+    assert client.get(url).status_code == 200
+    with SessionLocal() as db:
+        db.get(User, admin.id).role = "manager"
+        db.commit()
+    assert client.get(url).status_code == 401
+
+
+def test_query_token_download_is_recorded_under_its_admin(client, db_session, attach_wsi):
+    admin, slide = _admin_with_slide(db_session)
+    attach_wsi(slide)
+    assert client.get(_query_url(client, admin, slide)).status_code == 200
+    row = db_session.execute(
+        select(AuditLog).where(AuditLog.action == "slide.download", AuditLog.target == str(slide.id))
+        .order_by(AuditLog.id.desc())
+    ).scalars().first()
+    assert row.actor_id == admin.id and '"via_token": true' in row.details

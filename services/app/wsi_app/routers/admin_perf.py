@@ -20,12 +20,12 @@ from typing import Annotated, Any, List, Optional
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from .. import perf_bench, perf_export
 from .._serializers import server_local_iso
-from ..admin_helpers import api_error, audit
+from ..admin_helpers import MAX_DB_ID, DbId, api_error, audit
 from ..auth import require_admin, require_server_access
 from ..csv_export import csv_response
 from ..db import SessionLocal, get_db
@@ -53,8 +53,7 @@ _CLIENT_WINDOW_SLACK_SECONDS = 5.0
 
 # A row id / slide id as SQLite can bind it: a larger integer (which JSON and
 # a URL path both carry happily) would raise OverflowError in the driver — a 500.
-DbId = Annotated[int, Field(ge=1, le=2**63 - 1)]
-RunId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+RunId = Annotated[int, Path(ge=1, le=MAX_DB_ID)]
 
 
 class PerfRunCreate(BaseModel):
@@ -265,12 +264,17 @@ def admin_perf_delete_run(
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    row = db.get(PerfRun, run_id)
-    if row is None:
-        raise api_error(404, "adminPerf.err.notFound")
-    if row.state == "running":
+    # One conditional statement, so a run deleted from another tab in the
+    # meantime is a 404 here and one still running is never matched.
+    deleted = db.execute(
+        delete(PerfRun).where(PerfRun.id == run_id, PerfRun.state != "running")
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if not deleted:
+        db.rollback()
+        if db.execute(select(PerfRun.id).where(PerfRun.id == run_id)).first() is None:
+            raise api_error(404, "adminPerf.err.notFound")
         raise api_error(409, "adminPerf.err.deleteRunning")
-    db.delete(row)
     db.commit()
     audit(admin, "perf.delete", target=str(run_id))
     return {"ok": True}

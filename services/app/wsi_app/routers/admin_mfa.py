@@ -56,6 +56,7 @@ from .admin_auth import (
     refuse_if_throttled,
     remember_device,
     reserve_login_attempt,
+    verify_admin_reauth_password,
     verify_reauth_password,
 )
 from .admin_users import _user_payload
@@ -529,8 +530,8 @@ def admin_reset_user_mfa(
         raise api_error(400, "adminMfa.err.cannotResetSelf")
     target: Optional[User] = db.get(User, user_id)
     if target is None:
-        raise HTTPException(status_code=404, detail="Not found")
-    if not verify_reauth_password(
+        raise api_error(404, "adminUsers.err.notFound")
+    if not verify_admin_reauth_password(
         request, admin, body.current_password, purpose="mfa.reset", target_user=str(user_id),
     ):
         raise api_error(400, "adminMfa.err.wrongPassword")
@@ -553,7 +554,7 @@ def admin_reset_user_mfa(
     db.commit()
     if res.rowcount != 1:
         # Deleted by another admin meanwhile.
-        raise HTTPException(status_code=404, detail="Not found")
+        raise api_error(404, "adminUsers.err.notFound")
     audit(
         admin,
         "admin.mfa.reset",
@@ -563,5 +564,5 @@ def admin_reset_user_mfa(
     )
     target = db.get(User, user_id)
     if target is None:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise api_error(404, "adminUsers.err.notFound")
     return _user_payload(target)

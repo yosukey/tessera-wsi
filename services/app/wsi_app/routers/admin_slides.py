@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import random
 import shutil
@@ -27,6 +28,7 @@ from .._serializers import (
     thumb_url,
 )
 from ..admin_helpers import (
+    DbId,
     api_error,
     apply_slide_attribute_delta,
     attach_associated_images as _attach_associated_images,
@@ -39,6 +41,7 @@ from ..admin_helpers import (
     reserve_next_slide_id,
     revert_thumb_rotation,
     rotate_thumb_filename,
+    row_exists,
     thumb_filename as _thumb_filename,
     tour_asset_dir,
     safe_filename,
@@ -55,11 +58,11 @@ from ..admin_helpers import (
 from ..auth import (
     bearer_token,
     create_slide_download_token,
-    decode_slide_download_token,
     require_admin,
     require_manager_or_above,
     require_staff,
     resolve_staff_user,
+    slide_download_token_user,
 )
 from ..config import settings
 from ..db import SessionLocal, get_db
@@ -108,16 +111,16 @@ BULK_MAX_ATTR_VALUES = 200
 
 
 class BulkDeleteRequest(BaseModel):
-    slide_ids: List[int]
+    slide_ids: List[DbId]
 
 
 class BulkPublishRequest(BaseModel):
-    slide_ids: List[int]
+    slide_ids: List[DbId]
     publish: bool
 
 
 class BulkAttrRequest(BaseModel):
-    slide_ids: List[int]
+    slide_ids: List[DbId]
     key: str
     values: List[str] = Field(max_length=BULK_MAX_ATTR_VALUES)
     mode: str  # "add" | "remove"
@@ -245,6 +248,13 @@ _RESERVATION_BUSY_DETAIL = (
 )
 
 
+class _SlideNotFound(HTTPException):
+    """No slide has this id; raised before its lock would be created."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=404, detail="Slide not found")
+
+
 class _SlideReservationBusy(HTTPException):
     """The slide is an id reservation whose upload / import still holds it.
     A 409 as it stands, for the single-slide endpoints; the bulk ones catch
@@ -270,7 +280,10 @@ def _is_unfinished_reservation(slide_id: int) -> bool:
 def _slide_lock_unless_reserving(slide_id: int):
     """:func:`slide_mutation_lock`, except that it raises
     :class:`_SlideReservationBusy` rather than wait while an upload or import
-    still holds a reservation (see the comment above)."""
+    still holds a reservation (see the comment above), and
+    :class:`_SlideNotFound` for an id no slide has."""
+    if not row_exists(Slide, slide_id):
+        raise _SlideNotFound()
     with try_slide_mutation_lock(slide_id) as acquired:
         if acquired:
             yield
@@ -374,6 +387,10 @@ def admin_bulk_publish_slides(
                 # no image to publish yet, and waiting would stall the batch.
                 results.append({"slide_id": slide_id, "ok": False, "is_published": False,
                                 "cascaded_tours": 0, "error": "busy"})
+                continue
+            except _SlideNotFound:
+                results.append({"slide_id": slide_id, "ok": False, "is_published": False,
+                                "cascaded_tours": 0, "error": "not_found"})
                 continue
             s = db.get(Slide, slide_id)
             if not s:
@@ -495,6 +512,11 @@ def admin_bulk_slide_attributes(
             changed.append(slide_id)
     try:
         db.commit()
+    except IntegrityError:
+        # Another request added the same value to one of these slides, or
+        # deleted one, since they were read. Nothing was written.
+        db.rollback()
+        raise api_error(409, "adminDash.apiErr.slideConflict")
     except Exception:
         db.rollback()
         logger.exception("bulk attribute commit failed")
@@ -1223,6 +1245,10 @@ def _parse_adjust_value(raw: Optional[str], channel: str) -> Optional[float]:
     try:
         v = float(s)
     except ValueError:
+        raise HTTPException(status_code=400, detail=f"invalid {channel} value")
+    # float() also reads "nan" and "inf", which the clamp below would turn
+    # into one of the limits.
+    if not math.isfinite(v):
         raise HTTPException(status_code=400, detail=f"invalid {channel} value")
     lo, hi = _ADJUST_RANGES[channel]
     v = max(lo, min(hi, v))
@@ -1954,15 +1980,13 @@ def admin_download_slide(
     OS / browser combinations; the original filename in
     Content-Disposition is what the user actually cares about.
     """
-    authorized = False
-    actor: Optional[User] = None
     # The ?t= token is bound to the minting user's live row (uid + tv), so this
     # is a revocation check, not just a signature check: disabling the account
     # or resetting the password kills an already-issued download URL instead of
     # leaving it good for the rest of its TTL.
-    if t and decode_slide_download_token(t, slide_id, db):
-        authorized = True
-    else:
+    token_user = slide_download_token_user(t, slide_id, db) if t else None
+    actor: Optional[User] = token_user
+    if actor is None:
         token = bearer_token(request.headers.get("authorization", ""))
         if token:
             # resolve_staff_user enforces signature/exp/aud + existence +
@@ -1972,9 +1996,8 @@ def admin_download_slide(
             # tv claim.
             user = resolve_staff_user(token, db)
             if user and user.role == "admin":
-                authorized = True
                 actor = user
-    if not authorized:
+    if actor is None:
         raise HTTPException(status_code=401, detail="unauthorized")
 
     slide = db.get(Slide, slide_id)
@@ -2000,12 +2023,10 @@ def admin_download_slide(
     if download_name.startswith(prefix):
         download_name = download_name[len(prefix):]
 
-    # Always audit the download. When actor is None the download was
-    # authorized via a signed query-string token (no user identity in the
-    # request), so actor_id/actor_username are logged as null — the URL
-    # issuance audit already records who minted the token.
+    # A signed URL is recorded under the admin who minted it, so a link that
+    # was passed on still shows whose it was.
     audit(actor, "slide.download", target=str(slide_id), filename=slide.wsi_filename,
-          via_token=(actor is None))
+          via_token=token_user is not None)
     return FileResponse(
         full,
         media_type="application/octet-stream",

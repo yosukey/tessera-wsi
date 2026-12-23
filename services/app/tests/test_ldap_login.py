@@ -92,6 +92,26 @@ def test_connection_test_without_user_passes_search(mock_directory):
     assert res["ok"] is True, res
 
 
+@pytest.mark.parametrize("user_filter", ["(uid=alice)", "(uid={user})"])
+def test_a_filter_without_the_username_admits_nobody(mock_directory, monkeypatch, user_filter):
+    """It finds the same entry for any name, whose password would then sign
+    that person in under every name they care to type."""
+    snapshot = app_auth._snapshot
+    monkeypatch.setattr(app_auth, "_snapshot", app_auth._AuthSnapshot(
+        mode="ldap", ldap=MappingProxyType({**snapshot.ldap, "user_filter": user_filter}),
+    ))
+    assert app_auth.verify_ldap("mallory", "alice-pw") is False
+    res = app_auth.test_ldap_settings("mallory", "alice-pw")
+    assert (res["ok"], res["stage"]) == (False, "config"), res
+
+
+def test_a_filter_without_the_username_is_not_saved(client, admin_headers):
+    r = client.patch("/api/admin/auth/settings", headers=admin_headers,
+                     data={"ldap_user_filter": "(uid={user})"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "adminDash.apiErr.ldapFilterNoUsername"
+
+
 # ---------------------------------------------------------------------------
 # TLS to the directory verifies the server certificate
 # ---------------------------------------------------------------------------

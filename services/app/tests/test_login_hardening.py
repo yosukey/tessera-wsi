@@ -454,7 +454,7 @@ def test_cannot_disable_self(client, admin_headers, admin_user):
         headers=admin_headers,
     )
     assert r.status_code == 400
-    assert "yourself" in (r.json().get("detail") or "").lower()
+    assert r.json()["detail"]["code"] == "adminUsers.err.cannotDisableSelf"
 
 
 def test_second_admin_can_disable_the_first(client, db_session, admin_user):

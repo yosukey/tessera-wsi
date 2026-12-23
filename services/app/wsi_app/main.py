@@ -118,7 +118,9 @@ from .db import engine, SessionLocal, configure_request_concurrency
 from .models import Base, User, NetworkSettings
 from .auth import (
     MANAGER_OR_ABOVE,
+    MAX_PASSWORD_LEN,
     MIN_JWT_SECRET_BYTES,
+    MIN_PASSWORD_LEN,
     ROLE_ADMIN,
     STAFF_ROLES,
     bearer_token,
@@ -214,12 +216,12 @@ def bootstrap_admin():
         # would seed an admin nobody can log in as (the login form caps it).
         try:
             validate_password_strength(pw)
-        except HTTPException as exc:
+        except HTTPException:
             raise RuntimeError(
-                f"ADMIN_BOOTSTRAP_PASSWORD is not acceptable ({exc.detail}) and "
-                "no admin user exists yet. Set ADMIN_BOOTSTRAP_PASSWORD in "
-                "/etc/wsi/wsi.env to a value that meets the password policy "
-                "before starting."
+                "ADMIN_BOOTSTRAP_PASSWORD is not acceptable and no admin user "
+                "exists yet. Set ADMIN_BOOTSTRAP_PASSWORD in /etc/wsi/wsi.env "
+                f"to a value of {MIN_PASSWORD_LEN} to {MAX_PASSWORD_LEN} "
+                "characters before starting."
             ) from None
         user = db.execute(
             select(User).where(User.username == username)

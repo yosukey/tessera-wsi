@@ -61,9 +61,9 @@ from .. import service_restart as _service_restart
 from ..admin_helpers import audit, error_detail
 from ..auth import (
     MAX_PASSWORD_LEN,
+    backup_download_token_user,
     bearer_token,
     create_backup_download_token,
-    decode_backup_download_token,
     require_admin,
     resolve_staff_user,
 )
@@ -71,7 +71,7 @@ from ..config import settings
 from ..db import SessionLocal
 from ..models import User
 from ..version import APP_VERSION
-from .admin_auth import verify_reauth_password
+from .admin_auth import verify_admin_reauth_password
 
 router = APIRouter()
 _logger = logging.getLogger("wsi_app.routers.admin_backup")
@@ -691,9 +691,6 @@ def make_backup_download_url(
     if rec is None:
         raise HTTPException(status_code=404, detail="backup not found")
     token = create_backup_download_token(backup_id, admin)
-    # The issuance is audited; the actual download via ?t= can be made
-    # actor-less (see download_backup), so logging who minted the token is
-    # the only reliable trail back to the human responsible.
     audit(admin, "backup.download_url", target=backup_id)
     return {"url": f"/api/admin/backup/{backup_id}/download?t={token}"}
 
@@ -711,17 +708,15 @@ def download_backup(
     header. The token path lets the browser navigate to the URL directly
     so the download streams via the native browser pipeline.
     """
-    authorized = False
-    actor: Optional[User] = None
     # One session serves both auth paths. The ?t= token is bound to the minting
     # user's live row (uid + tv), so it is a revocation check too and needs the
     # DB as much as the bearer path does — a leaked download URL for a whole
     # install backup must die with the account, not outlive it by a TTL.
     db = SessionLocal()
     try:
-        if t and decode_backup_download_token(t, backup_id, db):
-            authorized = True
-        else:
+        token_user = backup_download_token_user(t, backup_id, db) if t else None
+        actor: Optional[User] = token_user
+        if actor is None:
             token = bearer_token(request.headers.get("authorization", ""))
             if token:
                 # Re-check the live user state via resolve_staff_user, which
@@ -731,21 +726,18 @@ def download_backup(
                 # TTL. Mirrors the bearer path in admin_slides.admin_download_slide.
                 user = resolve_staff_user(token, db)
                 if user and user.role == "admin":
-                    authorized = True
                     actor = user
     finally:
         db.close()
-    if not authorized:
+    if actor is None:
         raise HTTPException(status_code=401, detail="unauthorized")
 
     rec = _backup.find_backup(backup_id)
     if rec is None:
         raise HTTPException(status_code=404, detail="backup not found")
-    # Always audit the download regardless of auth path. Token path has no
-    # actor (a previously-minted URL was followed); the matching
-    # backup.download_url audit row records who minted it. Bearer path
-    # carries the live admin User. Mirrors the slide.download pattern.
-    audit(actor, "backup.download", target=backup_id, via_token=(actor is None))
+    # A signed URL is recorded under the admin who minted it, so a link that
+    # was passed on still shows whose it was.
+    audit(actor, "backup.download", target=backup_id, via_token=token_user is not None)
     media_type = (
         "application/zstd" if rec.archive_format == "tar.zst" else "application/gzip"
     )
@@ -1323,7 +1315,7 @@ async def restore_apply(
     # destructive action there is, so a stolen token must not buy unbounded
     # guesses at the password here either.
     if not await run_in_threadpool(
-        verify_reauth_password, request, admin, payload.password, purpose="restore.apply",
+        verify_admin_reauth_password, request, admin, payload.password, purpose="restore.apply",
     ):
         raise HTTPException(status_code=401, detail="password incorrect")
 
@@ -1528,7 +1520,8 @@ def restore_result_clear(admin: User = Depends(require_admin)):
     try:
         os.remove(p)
     except FileNotFoundError:
-        pass
+        return {"ok": True}
+    audit(admin, "restore.result.clear")
     return {"ok": True}
 
 
@@ -1639,7 +1632,7 @@ async def reset_apply(
     # Throttled and audited, sharing the token's bucket with every other
     # re-auth (see restore_apply).
     if not await run_in_threadpool(
-        verify_reauth_password, request, admin, payload.password, purpose="reset.apply",
+        verify_admin_reauth_password, request, admin, payload.password, purpose="reset.apply",
     ):
         raise HTTPException(status_code=401, detail="password incorrect")
 

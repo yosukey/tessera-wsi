@@ -95,12 +95,13 @@ _MAX_TOUR_STEPS = 100
 _MAX_TOUR_FREEHAND_POINTS = 300_000
 
 
-def _valid_group_id(v: str) -> str:
-    # group_id is a String(64) column, like the annotation ids.
+def _valid_annotation_id(v: str, field: str) -> str:
+    # shape_id, pin_id and group_id are String(64) columns, whose length SQLite
+    # does not enforce: without a cap a multi-MB id would be stored as sent.
     if len(v) > _MAX_ANNOTATION_ID_LEN:
-        raise ValueError(f"group_id must be {_MAX_ANNOTATION_ID_LEN} characters or fewer")
+        raise ValueError(f"{field} must be {_MAX_ANNOTATION_ID_LEN} characters or fewer")
     if _TITLE_CTRL_CHAR_RE.search(v):
-        raise ValueError("group_id contains control characters")
+        raise ValueError(f"{field} contains control characters")
     return v
 
 
@@ -168,7 +169,7 @@ class Shape(BaseModel):
     @field_validator("group_id")
     @classmethod
     def _group_id_bounded(cls, v: str) -> str:
-        return _valid_group_id(v)
+        return _valid_annotation_id(v, "group_id")
 
     @model_validator(mode="after")
     def _points_match_kind(self) -> "Shape":
@@ -182,12 +183,7 @@ class Shape(BaseModel):
     @field_validator("id")
     @classmethod
     def _id_bounded(cls, v: str) -> str:
-        # shape_id is a String(64) column. Without a cap SQLite would silently
-        # persist a multi-MB id (DB bloat, defeating the per-field caps
-        # elsewhere). Reject at the boundary instead.
-        if len(v) > _MAX_ANNOTATION_ID_LEN:
-            raise ValueError(f"id must be {_MAX_ANNOTATION_ID_LEN} characters or fewer")
-        return v
+        return _valid_annotation_id(v, "id")
 
     @field_validator("kind")
     @classmethod
@@ -293,16 +289,12 @@ class PinItem(BaseModel):
     @field_validator("group_id")
     @classmethod
     def _group_id_bounded(cls, v: str) -> str:
-        return _valid_group_id(v)
+        return _valid_annotation_id(v, "group_id")
 
     @field_validator("id")
     @classmethod
     def _id_bounded(cls, v: str) -> str:
-        # pin_id is a String(64) column — same rationale as Shape.id: cap here
-        # so an oversized id can't bloat SQLite.
-        if len(v) > _MAX_ANNOTATION_ID_LEN:
-            raise ValueError(f"id must be {_MAX_ANNOTATION_ID_LEN} characters or fewer")
-        return v
+        return _valid_annotation_id(v, "id")
 
     @field_validator("label")
     @classmethod

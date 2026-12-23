@@ -240,7 +240,8 @@ the dashboard starts it by navigating the browser to the URL `/download_url`
 minted, so it carries no Authorization header, and a staff member who never
 signed in to the app itself has no app-access session either. The token is
 a staff credential in its own right — minted only for an admin, scoped to one
-id, short-lived, and re-checked against the minting user's live row — and the
+id, short-lived, and re-checked against the minting user's live row (still an
+active admin, `token_version` unchanged) — and the
 route validates it again. A forged, expired, revoked or misplaced token is
 refused at the gate like any other unadmitted `/api/admin/*` request. Because
 the token rides in the query string, nginx logs these routes with it masked:

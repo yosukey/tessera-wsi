@@ -2724,7 +2724,7 @@ viewer pages, API, tiles, thumbnails (`AuthSettings.mode`):
 |---|---|---|
 | None (`none`, default) | nothing — the app is open to anyone who can reach it (and passes the [IP access control](#ip-access-control)) | — |
 | Basic auth (`basic`) | the browser's HTTP Basic dialog, which every page load raises — the SPA never sends a visitor to `/login` in this mode | the **Users** list on the same panel (`auth_users`; [password policy](#password-policy) applies) |
-| LDAP (`ldap`) | the `/login` form; the app binds as the **Bind DN** (anonymous if blank), finds the user under **User search base DN** with the filter, then binds as that user | server URI and base DN are required (the filter defaults to `(uid={username})`); **Test connection** checks the *saved* settings; see [LDAP over TLS](#ldap-over-tls-certificate-verification) |
+| LDAP (`ldap`) | the `/login` form; the app binds as the **Bind DN** (anonymous if blank), finds the user under **User search base DN** with the filter, then binds as that user | server URI and base DN are required (the filter defaults to `(uid={username})`; one without `{username}` is refused); **Test connection** checks the *saved* settings; see [LDAP over TLS](#ldap-over-tls-certificate-verification) |
 | Google OAuth (`google_oauth`) | **Sign in with Google** on `/login` | client ID / secret; register `https://<host>/api/auth/oauth/callback` (the panel shows it) for every host name users sign in on; **Allowed email domains** admit only Google Workspace accounts — see the domain / individual-address rules under [Using the app's own login](#using-the-apps-own-login-instead-of-cf-access-sso-seat-limit-workaround) |
 
 - **The dashboard is inside the gate too.** With a mode other than `none`,

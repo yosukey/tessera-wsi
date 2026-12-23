@@ -27,13 +27,19 @@ from __future__ import annotations
 import logging
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..admin_helpers import CTRL_CHAR_RE, audit, get_or_create_singleton, staff_username_taken
+from ..admin_helpers import (
+    CTRL_CHAR_RE,
+    api_error,
+    audit,
+    get_or_create_singleton,
+    staff_username_taken,
+)
 from ..auth import (
     MAX_USERNAME_LEN,
     hash_password,
@@ -135,18 +141,15 @@ def admin_create_user(
 ):
     username = (body.username or "").strip()
     if not username:
-        raise HTTPException(status_code=422, detail="username must not be empty")
+        raise api_error(422, "adminUsers.err.usernameRequired")
     if len(username) > MAX_USERNAME_LEN:
-        raise HTTPException(
-            status_code=422,
-            detail=f"username: at most {MAX_USERNAME_LEN} characters",
-        )
+        raise api_error(422, "adminUsers.err.usernameTooLong", max=MAX_USERNAME_LEN)
     # Reject control characters (C0/DEL), matching the AuthUser username rule in
     # admin_settings.admin_add_auth_user. Staff usernames flow into audit logs,
     # the admin UI and CSV exports; an embedded ESC / NUL could smuggle
     # terminal escapes or truncate the value in those sinks.
     if CTRL_CHAR_RE.search(username):
-        raise HTTPException(status_code=422, detail="username: invalid characters")
+        raise api_error(422, "adminUsers.err.usernameInvalid")
     # Centralised password policy (same as admin_register, admin_update_me).
     # Raises 422 on too-short / too-long.
     validate_password_strength(body.password)
@@ -161,7 +164,7 @@ def admin_create_user(
     # slip through, which the exact-match IntegrityError backstop below does not
     # catch; the point is to stop an operator reaching the state by hand.
     if staff_username_taken(db, username):
-        raise HTTPException(status_code=400, detail="Exists")
+        raise api_error(400, "adminUsers.err.usernameTaken")
 
     u = User(
         username=username,
@@ -177,7 +180,7 @@ def admin_create_user(
         # admin creating the same username; surface the same 400 shape
         # the deterministic path produces.
         db.rollback()
-        raise HTTPException(status_code=400, detail="Exists")
+        raise api_error(400, "adminUsers.err.usernameTaken")
     db.refresh(u)
     audit(
         admin,
@@ -209,7 +212,7 @@ def admin_update_user(
     """
     target = db.get(User, user_id)
     if not target:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise api_error(404, "adminUsers.err.notFound")
     if body.is_active is None:
         # Nothing to change; return the current shape rather than 422 so a
         # future field addition can extend this PATCH without a special case.
@@ -221,7 +224,7 @@ def admin_update_user(
 
     if not new_active:
         if target.id == admin.id:
-            raise HTTPException(status_code=400, detail="Cannot disable yourself")
+            raise api_error(400, "adminUsers.err.cannotDisableSelf")
         # Last-admin guard: refuse to disable the only remaining active admin,
         # matching the delete path so the management surface can't be locked out.
         if target.role == "admin":
@@ -231,10 +234,7 @@ def admin_update_user(
                 .where(User.role == "admin", User.is_active.is_(True), User.id != target.id)
             ).scalar_one()
             if int(other_admins or 0) < 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Cannot disable the last admin",
-                )
+                raise api_error(400, "adminUsers.err.cannotDisableLastAdmin")
 
     target.is_active = new_active
     if not new_active:
@@ -260,7 +260,7 @@ def admin_update_user(
         ).scalar_one()
         if int(active_admins or 0) < 1:
             db.rollback()
-            raise HTTPException(status_code=400, detail="Cannot disable the last admin")
+            raise api_error(400, "adminUsers.err.cannotDisableLastAdmin")
     db.commit()
     db.refresh(target)
     audit(
@@ -284,10 +284,10 @@ def admin_delete_user(
         # Self-deletion would leave the actor unable to recover from a
         # mis-click. The dashboard hides the affordance, but a direct
         # API call must also fail closed.
-        raise HTTPException(status_code=400, detail="Cannot delete yourself")
+        raise api_error(400, "adminUsers.cannotDeleteSelf")
     target = db.get(User, user_id)
     if not target:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise api_error(404, "adminUsers.err.notFound")
     # Last-admin guard: count *other* active admins. Deleting the only
     # remaining admin (active or otherwise) would lock the system out of
     # its own management surface — the bootstrap endpoint
@@ -301,10 +301,7 @@ def admin_delete_user(
             .where(User.role == "admin", User.is_active.is_(True), User.id != target.id)
         ).scalar_one()
         if int(other_admins or 0) < 1:
-            raise HTTPException(
-                status_code=400,
-                detail="Cannot delete the last admin",
-            )
+            raise api_error(400, "adminUsers.cannotDeleteLastAdmin")
     target_username = target.username
     target_role = target.role
     db.delete(target)
@@ -323,7 +320,7 @@ def admin_delete_user(
         ).scalar_one()
         if int(active_admins or 0) < 1:
             db.rollback()
-            raise HTTPException(status_code=400, detail="Cannot delete the last admin")
+            raise api_error(400, "adminUsers.cannotDeleteLastAdmin")
     db.commit()
     audit(
         admin,

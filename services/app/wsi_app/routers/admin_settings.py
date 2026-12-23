@@ -1238,7 +1238,12 @@ def admin_update_auth_settings(
     if _parse_form_bool(clear_ldap_user_filter):
         s.ldap_user_filter = ""
     elif ldap_user_filter is not None:
-        s.ldap_user_filter = _clean_free_text(ldap_user_filter, max_len=512)
+        new_filter = _clean_free_text(ldap_user_filter, max_len=512)
+        # Without the placeholder every sign-in would look up the same entry
+        # (app_auth.verify_ldap refuses such a filter).
+        if new_filter and "{username}" not in new_filter:
+            raise api_error(422, "adminDash.apiErr.ldapFilterNoUsername")
+        s.ldap_user_filter = new_filter
     if _parse_form_bool(clear_google_client_id):
         s.google_client_id = ""
     elif google_client_id is not None:
@@ -1489,9 +1494,9 @@ def admin_add_auth_user(
 ):
     username = (username or "").strip()
     if not username or len(username) > 128:
-        raise HTTPException(status_code=422, detail="username: 1-128 characters")
+        raise api_error(422, "adminDash.apiErr.authUsernameLength", max=128)
     if CTRL_CHAR_RE.search(username) or ":" in username:
-        raise HTTPException(status_code=422, detail="username: invalid characters")
+        raise api_error(422, "adminDash.apiErr.authUsernameInvalid")
     validate_password_strength(password)
     # Case-insensitive, matching the staff-user create path: two app-auth
     # accounts differing only by case are indistinguishable to an operator
@@ -1504,7 +1509,7 @@ def admin_add_auth_user(
     if db.execute(
         select(AuthUser.id).where(AuthUser.username_key == key).limit(1)
     ).first() is not None:
-        raise HTTPException(status_code=409, detail="username already exists")
+        raise api_error(409, "adminUsers.err.usernameTaken")
     row = AuthUser(username=username, password_hash=hash_password(password))
     db.add(row)
     try:
@@ -1514,7 +1519,7 @@ def admin_add_auth_user(
         # creating the same username; surface the same 409 the deterministic
         # check above produces instead of a 500 with an aborted session.
         db.rollback()
-        raise HTTPException(status_code=409, detail="username already exists")
+        raise api_error(409, "adminUsers.err.usernameTaken")
     audit(admin, "auth.user.create", target=str(row.id), username=row.username)
     return {"id": row.id, "username": row.username}
 
@@ -1528,7 +1533,7 @@ def admin_update_auth_user_password(
 ):
     row = db.get(AuthUser, user_id)
     if not row:
-        raise HTTPException(status_code=404, detail="user not found")
+        raise api_error(404, "adminUsers.err.notFound")
     validate_password_strength(password)
     row.password_hash = hash_password(password)
     db.commit()
@@ -1547,7 +1552,7 @@ def admin_delete_auth_user(
 ):
     row = db.get(AuthUser, user_id)
     if not row:
-        raise HTTPException(status_code=404, detail="user not found")
+        raise api_error(404, "adminUsers.err.notFound")
     # The same lockout as a switch to basic with no users (see
     # admin_update_auth_settings): refuse to remove the last one while the
     # mode is basic.

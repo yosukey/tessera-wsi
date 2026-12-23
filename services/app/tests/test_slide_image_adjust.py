@@ -138,3 +138,17 @@ def test_public_response_echoes_preset(client, db_session, slide, attach_wsi):
     assert body["image_adjust_brightness"] == 1.25
     assert body["image_adjust_saturation"] == 0.7
     assert body["image_adjust_contrast"] is None
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e999"])
+def test_non_finite_values_are_refused(client, admin_headers, db_session, slide, value):
+    slide.image_adjust_contrast = 1.2
+    db_session.commit()
+    r = client.put(f"/api/admin/slides/{slide.id}/image-adjust", headers=admin_headers,
+                   data={"brightness": "1.1", "contrast": value})
+    assert r.status_code == 400, r.text
+    r = client.patch(f"/api/admin/slides/{slide.id}", headers=admin_headers,
+                     data={"image_adjust_contrast": value})
+    assert r.status_code == 400, r.text
+    db_session.expire_all()
+    assert slide.image_adjust_brightness is None and slide.image_adjust_contrast == 1.2

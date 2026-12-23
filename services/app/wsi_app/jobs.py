@@ -56,9 +56,9 @@ _TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # record (see :meth:`JobStore.request_cancel`).
 _CANCEL_SUFFIX = ".cancel"
 
-# ``Job.id`` is always ``uuid4().hex`` (see :meth:`JobStore.new`). The cancel
-# endpoint takes the id from the URL and turns it into a file name it
-# *creates*, so anything else is refused before it gets near a path.
+# ``Job.id`` is always ``uuid4().hex`` (see :meth:`JobStore.new`). The job
+# endpoints take the id from the URL and turn it into the name of a file they
+# read, write or create, so anything else is refused before it gets near a path.
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 
 # What :meth:`JobStore.get_reaping_orphan` records on a pending/running job
@@ -327,6 +327,8 @@ class JobStore:
             return None
 
     def _job_path(self, job_id: str) -> Optional[str]:
+        if not _JOB_ID_RE.match(job_id or ""):
+            return None
         d = self._persist_dir()
         if d is None:
             return None
