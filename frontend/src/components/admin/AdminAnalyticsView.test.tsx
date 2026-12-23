@@ -308,6 +308,27 @@ describe('AdminAnalyticsView', () => {
     expect(screen.getByRole('alert').textContent).toBe('boom')
   })
 
+  it('shows how far a CSV export is, and cancels it on request and on leaving', async () => {
+    await mount()
+    const signals: AbortSignal[] = []
+    api.adminDownloadAnalyticsCsv.mockImplementation((_d: unknown, _r: unknown, opts: { signal: AbortSignal; onProgress: (n: number) => void }) => {
+      signals.push(opts.signal)
+      opts.onProgress(2048)
+      return new Promise((_res, rej) => {
+        opts.signal.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')))
+      })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Download CSV' }))
+    expect(await screen.findByRole('button', { name: /^Exporting… 2/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Download CSV' }))
+    expect(signals[0].aborted).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+    await waitFor(() => expect(signals).toHaveLength(2))
+    cleanup()
+    expect(signals[1].aborted).toBe(true)
+  })
+
   it('shows a CSV failure beside its button, past a dashboard refresh', async () => {
     await mount()
     api.adminDownloadAnalyticsCsv.mockRejectedValueOnce(new Error('csv broke'))

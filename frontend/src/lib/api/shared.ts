@@ -632,6 +632,19 @@ export function buildQuery(params: Record<string, unknown>): string {
   return s ? `?${s}` : ''
 }
 
+// Sleep that also settles (rejecting with an AbortError) the moment the
+// supplied signal aborts, so a poll loop doesn't keep ticking for up to an
+// hour after the caller has gone away (e.g. an admin switched sidebar tabs
+// mid apply-poll and unmounted the section).
+export function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return }
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export type DownloadOptions = {
   headers?: Record<string, string>
   fallbackName: string

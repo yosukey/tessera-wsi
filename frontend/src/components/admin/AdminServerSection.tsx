@@ -114,6 +114,12 @@ const VERSION_SOURCE_KEYS: Record<AppVersionSource, string> = {
   'unknown': 'adminDash.versionSourceUnknown',
 }
 
+const LINK_STATE_KEYS: Record<string, string> = {
+  up: 'adminDash.netStateUp',
+  down: 'adminDash.netStateDown',
+  unknown: 'adminDash.netStateUnknown',
+}
+
 // Where the running version was read from, next to it: a package.json
 // fallback may lag the code actually running, so it says so on hover.
 function VersionSourceNote({ source }: { source: AppVersionSource | undefined }) {
@@ -199,6 +205,8 @@ export default function AdminServerSection() {
   // In the server's own offset (embedded in the string), in the UI language.
   const formatServerDateTime = (iso: string | null | undefined): string =>
     iso ? formatInEmbeddedOffset(iso, { locale }) : '—'
+  // The server's label for slides whose vendor or format it cannot tell.
+  const statLabel = (label: string): string => (label === '(unknown)' ? t('adminDash.statsUnknown') : label)
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null)
   const [serverInfoError, setServerInfoError] = useState(false)
   const [serverRefreshing, setServerRefreshing] = useState(false)
@@ -417,7 +425,7 @@ export default function AdminServerSection() {
                   <table style={TABLE_STYLE}>
                     <tbody>
                       {slidesStats.by_vendor.map(({ label, count }) => (
-                        <StatRow key={label} label={label} value={count.toLocaleString()} sub={`(${pct(count, slidesStats.total)})`} />
+                        <StatRow key={label} label={statLabel(label)} value={count.toLocaleString()} sub={`(${pct(count, slidesStats.total)})`} />
                       ))}
                     </tbody>
                   </table>
@@ -430,7 +438,7 @@ export default function AdminServerSection() {
                   <table style={TABLE_STYLE}>
                     <tbody>
                       {slidesStats.by_extension.map(({ label, count }) => (
-                        <StatRow key={label} label={label} value={count.toLocaleString()} sub={`(${pct(count, slidesStats.total)})`} />
+                        <StatRow key={label} label={statLabel(label)} value={count.toLocaleString()} sub={`(${pct(count, slidesStats.total)})`} />
                       ))}
                     </tbody>
                   </table>
@@ -780,7 +788,7 @@ export default function AdminServerSection() {
                   {serverInfo.interfaces.map((iface) => (
                     <tr key={iface.name} style={{ borderBottom: '1px solid var(--color-border)' }}>
                       <td style={{ padding: '4px 6px', fontFamily: 'monospace' }}>{iface.name}</td>
-                      <td style={{ padding: '4px 6px', fontFamily: 'monospace', color: iface.link_state === 'up' ? 'var(--color-success-fg, #393)' : iface.link_state === 'down' ? 'var(--color-text-faint)' : undefined }}>{iface.link_state}</td>
+                      <td style={{ padding: '4px 6px', fontFamily: 'monospace', color: iface.link_state === 'up' ? 'var(--color-success-fg, #393)' : iface.link_state === 'down' ? 'var(--color-text-faint)' : undefined }}>{LINK_STATE_KEYS[iface.link_state] ? t(LINK_STATE_KEYS[iface.link_state]) : iface.link_state}</td>
                       <td style={{ padding: '4px 6px', fontFamily: 'monospace' }}>{iface.speed_mbps != null ? `${iface.speed_mbps} Mb/s` : '—'}</td>
                       <td style={{ padding: '4px 6px', fontFamily: 'monospace' }}>{iface.ipv4 ?? '—'}</td>
                       <td style={{ padding: '4px 6px', fontFamily: 'monospace' }}>{iface.netmask ?? '—'}</td>

@@ -14,7 +14,8 @@ import {
   isAbortError,
 } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
-import { apiErrorMessage, failureMessage } from '../../lib/admin/apiError'
+import { apiErrorMessage, failureMessage, withErrorDetail } from '../../lib/admin/apiError'
+import { MIN_PASSWORD_LEN } from '../../lib/admin/validation'
 import { logger } from '../../lib/logger'
 import { useInFlight } from '../../hooks/useInFlight'
 import { LockFieldset } from '../ui'
@@ -69,6 +70,12 @@ function authSnapshot(
   })
 }
 
+// The server's limits: how long a login may last, and the length it cuts a
+// setting's text at.
+const SESSION_TTL_MIN = 60
+const SESSION_TTL_MAX = 30 * 24 * 3600
+const SETTING_MAX_LEN = 512
+
 // The Network tab's app-access authentication settings: the login mode and
 // its configuration, saved by their own Save button, plus the basic-auth
 // user list and the bulk sign-out, which act at once.
@@ -81,6 +88,11 @@ export default function AdminAuthPanel({ onDirtyChange }: {
   // null = no load failure; otherwise the localized reason ('' when none).
   const [authLoadErr, setAuthLoadErr] = useState<string | null>(null)
   const [authUsers, setAuthUsers] = useState<AuthUser[]>([])
+  // null = no load failure; otherwise the localized reason ('' when none).
+  // Until a load has worked the list is empty for want of an answer, not of
+  // users.
+  const [authUsersErr, setAuthUsersErr] = useState<string | null>(null)
+  const [authUsersReloadKey, setAuthUsersReloadKey] = useState(0)
   const [authMsg, setAuthMsg] = useState('')
   // Non-blocking warning from the last auth-settings save: the chosen mode
   // cannot admit anyone yet (no basic users, LDAP / Google config missing).
@@ -132,11 +144,29 @@ export default function AdminAuthPanel({ onDirtyChange }: {
         setAuthSavedSnapshot(authSnapshot(s, ttl, '', false, '', false))
       })
       .catch((err) => { if (!isAbortError(err)) setAuthLoadErr(apiErrorMessage(err, t)) })
-    adminListAuthUsers({ signal: ctrl.signal })
-      .then(setAuthUsers)
-      .catch((err) => { if (!isAbortError(err)) logger.error(err) })
     return () => ctrl.abort()
   }, [authReloadKey])
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    setAuthUsersErr(null)
+    adminListAuthUsers({ signal: ctrl.signal })
+      .then(setAuthUsers)
+      .catch((err) => {
+        if (isAbortError(err)) return
+        logger.error(err)
+        setAuthUsersErr(apiErrorMessage(err, t))
+      })
+    return () => ctrl.abort()
+  }, [authUsersReloadKey])
+
+  // The server's minimum, said before the request; whether it was missed.
+  const passwordTooShort = (password: string): boolean => {
+    if (password.length >= MIN_PASSWORD_LEN) return false
+    setAuthMsg(t('adminUsers.err.passwordTooShort', { min: MIN_PASSWORD_LEN }))
+    setAuthMsgIsError(true)
+    return true
+  }
 
   // Dirty only after the initial GET has filled in the saved snapshot, so
   // pre-load state can't claim "unsaved changes".
@@ -186,6 +216,14 @@ export default function AdminAuthPanel({ onDirtyChange }: {
           {authSettings.mode === 'basic' && (
             <div style={{ display: 'grid', gap: 6 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-muted)' }}>{t('adminDash.authBasicUsers')}</div>
+              {authUsersErr !== null && (
+                <div role="alert" style={{ fontSize: 12, color: 'var(--color-danger-fg)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span>{withErrorDetail(t('adminDash.authUsersLoadFailed'), authUsersErr)}</span>
+                  <button type="button" onClick={() => setAuthUsersReloadKey((k) => k + 1)} style={{ fontSize: 12 }}>
+                    {t('adminDash.retry')}
+                  </button>
+                </div>
+              )}
               {authUsers.length > 0 && (
                 <div style={{ border: '1px solid var(--color-border)', borderRadius: 6, overflow: 'hidden' }}>
                   {authUsers.map((u, i) => (
@@ -251,7 +289,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                             type="button"
                             disabled={pwChangeBusy || !pwChangeValue}
                             onClick={async () => {
-                              if (!pwChangeValue) return
+                              if (!pwChangeValue || passwordTooShort(pwChangeValue)) return
                               setAuthMsg('')
                               setAuthMsgIsError(false)
                               await pwChangeRequest.run(async () => {
@@ -287,6 +325,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                   <input
                     value={authNewUsername}
                     onChange={(e) => setAuthNewUsername(e.target.value)}
+                    maxLength={128}
                     style={{ fontSize: 12, width: '100%', boxSizing: 'border-box' }}
                   />
                 </label>
@@ -304,7 +343,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                   disabled={authAddBusy || !authNewUsername.trim() || !authNewPassword}
                   onClick={async () => {
                     const u = authNewUsername.trim()
-                    if (!u || !authNewPassword || authAddBusy) return
+                    if (!u || !authNewPassword || authAddBusy || passwordTooShort(authNewPassword)) return
                     setAuthMsg('')
                     setAuthMsgIsError(false)
                     await addRequest.run(async () => {
@@ -318,6 +357,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                         setAuthUsers((prev) =>
                           [...prev, created].sort((a, b) => a.username.localeCompare(b.username))
                         )
+                        if (authUsersErr !== null) setAuthUsersReloadKey((k) => k + 1)
                         setAuthMsg(t('adminDash.authUserAdded'))
                         // A first login user settles the "basic mode has no
                         // users" warning from the last save.
@@ -342,6 +382,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                 <input
                   value={authSettings.ldap_server_uri}
                   onChange={(e) => setAuthSettings((s) => s && { ...s, ldap_server_uri: e.target.value })}
+                  maxLength={SETTING_MAX_LEN}
                   placeholder="ldap://ldap.example.com"
                   style={{ fontSize: 12 }}
                 />
@@ -351,6 +392,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                 <input
                   value={authSettings.ldap_bind_dn}
                   onChange={(e) => setAuthSettings((s) => s && { ...s, ldap_bind_dn: e.target.value })}
+                  maxLength={SETTING_MAX_LEN}
                   placeholder="cn=admin,dc=example,dc=com"
                   style={{ fontSize: 12 }}
                 />
@@ -389,6 +431,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                 <input
                   value={authSettings.ldap_user_base_dn}
                   onChange={(e) => setAuthSettings((s) => s && { ...s, ldap_user_base_dn: e.target.value })}
+                  maxLength={SETTING_MAX_LEN}
                   placeholder="ou=people,dc=example,dc=com"
                   style={{ fontSize: 12 }}
                 />
@@ -398,6 +441,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                 <input
                   value={authSettings.ldap_user_filter}
                   onChange={(e) => setAuthSettings((s) => s && { ...s, ldap_user_filter: e.target.value })}
+                  maxLength={SETTING_MAX_LEN}
                   placeholder="(uid={username})"
                   style={{ fontSize: 12 }}
                 />
@@ -507,6 +551,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                 <input
                   value={authSettings.google_client_id}
                   onChange={(e) => setAuthSettings((s) => s && { ...s, google_client_id: e.target.value })}
+                  maxLength={SETTING_MAX_LEN}
                   style={{ fontSize: 12 }}
                 />
               </label>
@@ -575,6 +620,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                 <textarea
                   value={authSettings.login_message}
                   onChange={(e) => setAuthSettings((s) => s && { ...s, login_message: e.target.value })}
+                  maxLength={2048}
                   placeholder={t('adminDash.authLoginMessagePlaceholder')}
                   rows={2}
                   style={{ fontSize: 12, resize: 'vertical', fontFamily: 'inherit' }}
@@ -617,8 +663,8 @@ export default function AdminAuthPanel({ onDirtyChange }: {
             <span style={FIELD_LABEL_STYLE}>{t('adminDash.authSessionTtl')}</span>
             <input
               type="number"
-              min={60}
-              max={2592000}
+              min={SESSION_TTL_MIN}
+              max={SESSION_TTL_MAX}
               value={authSessionTtlInput}
               onChange={(e) => setAuthSessionTtlInput(e.target.value)}
               style={{ fontSize: 12, width: 160 }}
@@ -635,6 +681,13 @@ export default function AdminAuthPanel({ onDirtyChange }: {
               if (authSaving) return
               setAuthMsg('')
               setAuthWarning('')
+              const ttlSeconds = Number(authSessionTtlInput)
+              if (!authSessionTtlInput.trim() || !Number.isInteger(ttlSeconds)
+                || ttlSeconds < SESSION_TTL_MIN || ttlSeconds > SESSION_TTL_MAX) {
+                setAuthMsg(t('adminDash.authSessionTtlInvalid', { min: SESSION_TTL_MIN, max: SESSION_TTL_MAX }))
+                setAuthMsgIsError(true)
+                return
+              }
               await saveRequest.run(async () => {
                 try {
                   const payload: Parameters<typeof adminUpdateAuthSettings>[0] = {
@@ -650,6 +703,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                     login_message: authSettings.login_message,
                     login_button_label: authSettings.login_button_label,
                     lan_direct_noauth_mode: authSettings.lan_direct_noauth_mode,
+                    session_ttl_seconds: ttlSeconds,
                   }
                   // Only include the secrets when the operator typed
                   // a new value, so blank fields don't wipe stored
@@ -658,8 +712,6 @@ export default function AdminAuthPanel({ onDirtyChange }: {
                   else if (authLdapClearBindPw) payload.clear_ldap_bind_password = true
                   if (authGoogleSecretInput) payload.google_client_secret = authGoogleSecretInput
                   else if (authGoogleClearSecret) payload.clear_google_client_secret = true
-                  const ttlNum = parseInt(authSessionTtlInput, 10)
-                  if (Number.isFinite(ttlNum)) payload.session_ttl_seconds = ttlNum
                   const { warning, ...saved } = await adminUpdateAuthSettings(payload)
                   setAuthSettings(saved)
                   // The server's text is English-only; show the localized

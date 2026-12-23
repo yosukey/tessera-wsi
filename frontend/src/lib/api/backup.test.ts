@@ -227,6 +227,20 @@ describe('job polling', () => {
     }
   })
 
+  it('waitForJob ends as soon as it is aborted, not at the next poll', async () => {
+    const { waitForJob } = await import('./backup')
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: 'j', state: 'running' })))
+    const ctrl = new AbortController()
+    const polled = new Promise<void>((resolve) => {
+      waitForJob('j', { intervalMs: 60_000, signal: ctrl.signal, onPoll: () => resolve() })
+        .catch((e) => { failure = e })
+    })
+    let failure: unknown
+    await polled
+    ctrl.abort()
+    await vi.waitFor(() => expect((failure as Error)?.name).toBe('AbortError'))
+  })
+
   it('waitForJob gives up on a record that is gone, at once', async () => {
     const { waitForJob, isJobNotFoundError } = await import('./backup')
     const fetchMock = vi.fn().mockResolvedValue(json(404, { detail: 'job not found' }))

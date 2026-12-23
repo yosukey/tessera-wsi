@@ -53,6 +53,17 @@ describe('TourMetadataModal', () => {
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('offers the choices again when they failed to load', async () => {
+    api.adminListMetadataOptions
+      .mockRejectedValueOnce(new Error('options broke'))
+      .mockResolvedValueOnce({ options: { level: ['basic', 'advanced'] } })
+    mount()
+    expect((await screen.findByRole('alert')).textContent).toContain('Failed to load the metadata choices.')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(checkbox('advanced')).toBeTruthy())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('saves the whole own-attribute map against the tour revision', async () => {
     api.adminListMetadataOptions.mockResolvedValue({ options: { level: ['basic', 'advanced'] } })
     const saved = { ...TOUR, revision: 4, attributes: { level: ['advanced', 'basic'] } }

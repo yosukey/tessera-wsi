@@ -1,4 +1,5 @@
 import {
+  abortableDelay,
   adminFetch,
   adminGet,
   adminSend,
@@ -352,7 +353,7 @@ export async function waitForJob(
       errors += 1
       if (errors >= maxErrors) throw err
     }
-    await new Promise((res) => setTimeout(res, intervalMs))
+    await abortableDelay(intervalMs, signal)
   }
 }
 
@@ -636,6 +637,6 @@ export async function waitForRestoreApplied(
       if (authRejected) throw new RestoreWaitUnauthorizedError(authRejected, sawOutage)
       throw new Error('timed out waiting for restore result after restart')
     }
-    await new Promise((res) => setTimeout(res, intervalMs))
+    await abortableDelay(intervalMs, signal)
   }
 }

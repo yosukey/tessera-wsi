@@ -282,6 +282,13 @@ function compileIpRule(raw: string): CompiledRule | null {
   return ip ? { kind: 'host', ip: canonicalIp(ip) } : null
 }
 
+// A key equal for two rules exactly when the server stores them as the same
+// one (it keeps the first and drops the rest), or null for one it refuses.
+export function ipRuleKey(raw: string): string | null {
+  const net = parseIpNetwork(pyStrip(raw))
+  return net && [net.version, net.value, net.prefix, net.scope ?? ''].join('/')
+}
+
 function ruleMatches(rule: CompiledRule, ip: ParsedIp): boolean {
   if (rule.kind === 'host') {
     return rule.ip.version === ip.version && rule.ip.value === ip.value && rule.ip.scope === ip.scope

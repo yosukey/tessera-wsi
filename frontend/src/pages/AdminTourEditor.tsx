@@ -101,6 +101,9 @@ export default function AdminTourEditor() {
   const [slide, setSlide] = useState<Slide | null>(null)
   const [steps, setSteps] = useState<Step[]>([])
   const [msg, setMsg] = useState('')
+  // The tour could not be loaded (the reason is in `msg`); offers a retry.
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
   const [assets, setAssets] = useState<{ name: string; url: string }[]>([])
   // The server's per-file tour-asset cap, from the asset listing.
   const [assetMaxBytes, setAssetMaxBytes] = useState<number | null>(null)
@@ -380,6 +383,7 @@ export default function AdminTourEditor() {
     const a = await adminListTourAssets(tid, { signal })
     setAssets(a.items || [])
     setAssetMaxBytes(a.max_bytes ?? null)
+    setLoadFailed(false)
   }
 
   // Adopt the tour revision a write just produced, so this editor's next tour
@@ -433,6 +437,7 @@ export default function AdminTourEditor() {
       return
     }
     const ctrl = new AbortController()
+    setLoadFailed(false)
     refresh(ctrl.signal).catch((err) => {
       if (isAbortError(err)) return
       // Only bounce back to login on auth failure (missing / revoked staff
@@ -445,9 +450,10 @@ export default function AdminTourEditor() {
         return
       }
       setMsg(apiErrorMessage(err, t) || t('adminTour.loadFailed'))
+      setLoadFailed(true)
     })
     return () => ctrl.abort()
-  }, [tid])
+  }, [tid, reloadKey])
 
   // Seed the image adjustment from the slide's saved preset once the slide
   // loads. Keyed on slide identity (not the object ref) so the post-save
@@ -1238,6 +1244,8 @@ export default function AdminTourEditor() {
                   maxLength={255}
                   onChange={(e) => setEditingTitle(e.target.value)}
                   onKeyDown={(e) => {
+                    // The Enter / Escape of an IME conversion belongs to it.
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
                     if (e.key === 'Enter') { e.preventDefault(); saveTitle() }
                     else if (e.key === 'Escape') { e.preventDefault(); closeTitleEditor() }
                   }}
@@ -1390,6 +1398,11 @@ export default function AdminTourEditor() {
           {selected && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.85 }}>{t('adminTour.selectedStep', { order: selected.order, label: selected.label || t('adminTour.untitledItem') })}</div>}
           {viewer.pendingPin && <div style={{ fontSize: 12, marginTop: 6 }}>{t('adminTour.pinSelected', { x: viewer.pendingPin.x.toFixed(0), y: viewer.pendingPin.y.toFixed(0) })}</div>}
           {msg && <div style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>{msg}</div>}
+          {loadFailed && (
+            <button type="button" onClick={() => { setMsg(''); setReloadKey((k) => k + 1) }} style={{ marginTop: 6 }}>
+              {t('adminDash.retry')}
+            </button>
+          )}
           {editingStepGone && <div role="status" style={{ fontSize: 12, marginTop: 6, opacity: 0.8 }}>{t('adminTour.editingStepGone')}</div>}
           <div style={{ fontSize: 12, marginTop: 8, opacity: 0.7 }}>
             {t('adminTour.tip')}

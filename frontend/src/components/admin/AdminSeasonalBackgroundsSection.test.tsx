@@ -146,4 +146,17 @@ describe('AdminSeasonalBackgroundsSection', () => {
     unmount()
     expect(leaveRef.current).toBeNull()
   })
+
+  it('checks the range against the dates being typed', async () => {
+    api.adminListSeasonalBackgrounds.mockResolvedValue([SLOT1])
+    render(<I18nProvider><AdminSeasonalBackgroundsSection /></I18nProvider>)
+    const row = (await screen.findByDisplayValue('Spring')).closest('fieldset')!
+    const [startMonth] = row.querySelectorAll('input[type=number]')
+    const save = screen.getAllByRole('button', { name: 'Save' })[0] as HTMLButtonElement
+    fireEvent.change(startMonth, { target: { value: '9' } })
+    expect(save.disabled).toBe(true)
+    // Put right, it can be saved without leaving the field first.
+    fireEvent.change(startMonth, { target: { value: '4' } })
+    expect(save.disabled).toBe(false)
+  })
 })

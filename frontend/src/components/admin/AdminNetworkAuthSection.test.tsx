@@ -71,6 +71,9 @@ function mount(onDirtyChange?: (dirty: boolean) => void) {
 const ldapServerInput = () =>
   screen.getByText('LDAP server URI').closest('label')!.querySelector('input')!
 
+const inputUnder = (label: string) =>
+  screen.getByText(label).closest('label')!.querySelector('input')!
+
 beforeEach(() => {
   localStorage.clear()
   window.history.replaceState(null, '', '/admin/dashboard')
@@ -101,6 +104,42 @@ describe('AdminNetworkAuthSection load failures', () => {
     mount()
     expect(await screen.findByText('Failed to load authentication settings.')).toBeTruthy()
     expect(screen.getByText('auth settings failed: 502')).toBeTruthy()
+  })
+})
+
+describe('AdminNetworkAuthSection basic auth users', () => {
+  const basic = { ...AUTH, mode: 'basic' as const }
+
+  it('says the user list failed to load, with a retry', async () => {
+    api.adminGetAuthSettings.mockResolvedValue(basic)
+    api.adminListAuthUsers.mockRejectedValueOnce(new Error('users broke')).mockResolvedValueOnce([{ id: 1, username: 'alice' }])
+    mount()
+    expect(await screen.findByText('The user list could not be loaded: users broke')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('alice')).toBeTruthy()
+    expect(screen.queryByText(/could not be loaded/)).toBeNull()
+  })
+
+  it('refuses a password below the server minimum without sending it', async () => {
+    api.adminGetAuthSettings.mockResolvedValue(basic)
+    mount()
+    await screen.findByRole('button', { name: 'Add user' })
+    fireEvent.change(inputUnder('Username'), { target: { value: 'alice' } })
+    fireEvent.change(inputUnder('Password'), { target: { value: 'short' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add user' }))
+    expect(await screen.findByText('The password must be at least 8 characters.')).toBeTruthy()
+    expect(api.adminAddAuthUser).not.toHaveBeenCalled()
+  })
+})
+
+describe('AdminNetworkAuthSection session TTL', () => {
+  it.each(['', '59', '1.5', '2592001'])('refuses to save %j', async (ttl) => {
+    mount()
+    await screen.findByText('LDAP server URI')
+    fireEvent.change(inputUnder('Session TTL (seconds)'), { target: { value: ttl } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save authentication settings' }))
+    expect(await screen.findByText('Session TTL: enter a whole number from 60 to 2592000.')).toBeTruthy()
+    expect(api.adminUpdateAuthSettings).not.toHaveBeenCalled()
   })
 })
 
@@ -217,9 +256,6 @@ describe('AdminNetworkAuthSection "Sign everyone out"', () => {
   })
 })
 
-const inputUnder = (label: string) =>
-  screen.getByText(label).closest('label')!.querySelector('input')!
-
 describe('AdminNetworkAuthSection network save', () => {
   it('sends the edited settings, then reads clean against the reply', async () => {
     api.adminUpdateNetworkSettings.mockImplementation(async (p: Record<string, unknown>) => ({
@@ -247,6 +283,25 @@ describe('AdminNetworkAuthSection network save', () => {
     })
     expect(await screen.findByText('Saved')).toBeTruthy()
     expect(screen.queryByText('Unsaved changes')).toBeNull()
+  })
+
+  it('adds only the rules the server would take, and none twice', async () => {
+    mount()
+    fireEvent.click(await screen.findByLabelText('Enable IP filter'))
+    const add = (ip: string) => {
+      fireEvent.change(inputUnder('IP / CIDR'), { target: { value: ip } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    }
+    for (const bad of ['192.168.001.001', ':::1', '10.0.0.0/33']) {
+      add(bad)
+      expect(screen.getByText(/^Enter a valid IPv4/), bad).toBeTruthy()
+    }
+    add('::ffff:192.168.1.1')
+    expect(screen.getByText('::ffff:192.168.1.1')).toBeTruthy()
+    add('2001:db8::1/64')
+    add('2001:DB8:0::/64')
+    expect(screen.getByText('A rule for this address already exists')).toBeTruthy()
+    expect(inputUnder('Note (optional)').maxLength).toBe(120)
   })
 
   it('refuses to save over a typed but not added rule', async () => {

@@ -25,7 +25,7 @@ vi.mock('../../lib/api/auth', async () => {
 })
 
 import { I18nProvider } from '../../lib/i18n'
-import { NetworkError } from '../../lib/api/shared'
+import { NetworkError, UnauthorizedError } from '../../lib/api/shared'
 import AdminUploadSection from './AdminUploadSection'
 
 beforeEach(() => {
@@ -222,6 +222,21 @@ describe('AdminUploadSection free-space preflight', () => {
     await waitFor(() => expect(api.adminGetStorage).toHaveBeenCalledTimes(2))
     expect(screen.queryByRole('status')).toBeNull()
     expect((start as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('does not offer "Retry failed" once the sign-in has expired', async () => {
+    // Every file would be refused again, its reason wiped by the retry.
+    api.adminGetStorage.mockResolvedValue(storage(100 * GiB))
+    api.adminUploadSlide
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockRejectedValue(new UnauthorizedError(401))
+    const { container } = renderSection()
+    select(container, [sized('a.svs', 1), sized('b.svs', 1)])
+    fireEvent.click(await screen.findByRole('button', { name: 'Start upload' }))
+    await waitFor(() => expect(api.adminUploadSlide).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText(/unreadable/)).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Cancel/ })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Retry failed' })).toBeNull()
   })
 
   it('gates "Retry failed" on the same simulation, with the reason shown', async () => {

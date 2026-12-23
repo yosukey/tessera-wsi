@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_IP_RULES, firstMatchingIpRule, isLoopbackIp, parseIpAddress, rulesAllowIp } from './ipFilter'
+import { MAX_IP_RULES, firstMatchingIpRule, isLoopbackIp, parseIpAddress, rulesAllowIp, ipRuleKey } from './ipFilter'
 
 // Every expectation below is what services/app/wsi_app/network.rules_allow_ip
 // returns for the same rules after schemas.IpRuleIn has canonicalised them
@@ -177,5 +177,19 @@ describe('parseIpAddress', () => {
     for (const bad of ['10.0.0.01', '1.2.3', '12345::1', ':1:2:3:4:5:6:7', '1:2:3:4:5:6:7:8:9', 'fe80::1%', '10.0.0.1/32']) {
       expect(parseIpAddress(bad), bad).toBeNull()
     }
+  })
+})
+
+describe('ipRuleKey', () => {
+  it('is the same for rules the server stores as one', () => {
+    expect(ipRuleKey(' 192.168.1.5/24 ')).toBe(ipRuleKey('192.168.1.0/255.255.255.0'))
+    expect(ipRuleKey('10.0.0.1')).toBe(ipRuleKey('10.0.0.1/32'))
+    expect(ipRuleKey('2001:DB8::1')).toBe(ipRuleKey('2001:db8:0:0::1/128'))
+    expect(ipRuleKey('10.0.0.1')).not.toBe(ipRuleKey('::ffff:10.0.0.1'))
+    expect(ipRuleKey('10.0.0.0/8')).not.toBe(ipRuleKey('10.0.0.0/9'))
+  })
+
+  it('is null for a rule the server refuses', () => {
+    for (const bad of ['', '192.168.001.001', ':::1', '10.0.0.0/33', '1.2.3.4/']) expect(ipRuleKey(bad), bad).toBeNull()
   })
 })

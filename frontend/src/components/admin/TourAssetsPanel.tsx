@@ -10,6 +10,7 @@ import { formatByteLimit } from '../../lib/admin/validation'
 import { useI18n } from '../../lib/i18n'
 import { useCollapsedPanel } from '../../lib/admin/tourEditorPanels'
 import { clientSafeFilename } from '../../lib/safeFilename'
+import { logger } from '../../lib/logger'
 import { useAdminBlobUrl } from '../../hooks/useAdminBlobUrl'
 import { useInFlight } from '../../hooks/useInFlight'
 
@@ -72,6 +73,18 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
     setAssetMsg('')
   }, [tourId])
 
+  // The list after a write that went through. When it cannot be fetched, the
+  // write is applied to the list on screen instead: the write itself did not
+  // fail, and repeating it would be wrong.
+  async function listAfterWrite(apply: (prev: Asset[]) => Asset[]): Promise<Asset[]> {
+    try {
+      return (await adminListTourAssets(tourId)).items || []
+    } catch (err) {
+      logger.error('asset list reload failed:', err)
+      return apply(assets)
+    }
+  }
+
   async function onUploadAsset(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
@@ -98,10 +111,10 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
       const startedFor = tourId
       try {
         const r = await adminUploadTourAsset(tourId, file, assetDuplicatePolicy, maxBytes)
-        const a = await adminListTourAssets(tourId)
+        const items = await listAfterWrite((prev) => [...prev.filter((a) => a.name !== r.name), { name: r.name, url: r.url }])
         if (currentTourIdRef.current !== startedFor) return
         setAssetMsg(t('adminTour.assetUploaded', { name: r.name }))
-        setAssets(a.items || [])
+        setAssets(items)
       } catch (err: any) {
         if (currentTourIdRef.current !== startedFor) return
         if (isFileTooLargeError(err)) {
@@ -124,9 +137,9 @@ export default function TourAssetsPanel({ tourId, tourPublicId, assets, setAsset
       const startedFor = tourId
       try {
         await adminDeleteTourAsset(tourId, name)
-        const a = await adminListTourAssets(tourId)
+        const items = await listAfterWrite((prev) => prev.filter((a) => a.name !== name))
         if (currentTourIdRef.current !== startedFor) return
-        setAssets(a.items || [])
+        setAssets(items)
       } catch (err: any) {
         if (currentTourIdRef.current !== startedFor) return
         // Mirror the upload path: without this, a server 4xx/5xx (or a

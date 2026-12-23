@@ -431,6 +431,29 @@ describe('AdminBackupSection restore refusals and warnings', () => {
   })
 })
 
+describe('AdminBackupSection load failures', () => {
+  it('says the backup list and the rollback list failed, each with a retry', async () => {
+    api.adminListBackups.mockRejectedValueOnce(new Error('backups broke'))
+    api.adminListRollbacks.mockRejectedValueOnce(new Error('rollbacks broke'))
+    mount()
+    expect(await screen.findByText(/backups broke/)).toBeTruthy()
+    expect(await screen.findByText(/rollbacks broke/)).toBeTruthy()
+    for (const retry of screen.getAllByRole('button', { name: 'Retry' })) fireEvent.click(retry)
+    await waitFor(() => expect(screen.queryByText(/broke/)).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('offers the restore preview again when it failed to load', async () => {
+    api.adminGetRestorePreflight.mockRejectedValueOnce(new Error('preview broke'))
+    const { container } = mount()
+    upload(container)
+    await screen.findByText(/preview broke/, undefined, POLL)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await applyButtonReady()
+    expect(screen.queryByText(/preview broke/)).toBeNull()
+  })
+})
+
 describe('AdminBackupSection reset', () => {
   async function submitReset() {
     api.adminGetResetPreflight.mockResolvedValue({ live_state: LIVE, preserved: { tables: [] } })
@@ -444,6 +467,35 @@ describe('AdminBackupSection reset', () => {
     fireEvent.click(Array.from(dialog.querySelectorAll('button')).find(b => b.textContent === 'Restart service & reset')!)
     return dialog
   }
+
+  it('can be retried or closed when its preview failed to load', async () => {
+    api.adminGetResetPreflight.mockRejectedValue(new Error('preview broke'))
+    mount()
+    const open = await screen.findByRole('button', { name: 'Reset content data…' })
+    fireEvent.click(open)
+    await screen.findByText(/preview broke/)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(api.adminGetResetPreflight).toHaveBeenCalledTimes(2))
+    await screen.findByText(/preview broke/)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByText(/preview broke/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Reset content data…' })).toBeTruthy()
+  })
+
+  it('ignores a preview that arrives after its panel was closed and opened again', async () => {
+    let failFirst: (e: Error) => void = () => {}
+    api.adminGetResetPreflight
+      .mockReturnValueOnce(new Promise((_, reject) => { failFirst = reject }))
+      .mockResolvedValueOnce({ live_state: LIVE, preserved: { tables: [] } })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset content data…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reset content data…' }))
+    await waitFor(() => expect(api.adminGetResetPreflight).toHaveBeenCalledTimes(2))
+    await act(async () => { failFirst(new Error('stale preview')) })
+    expect(screen.queryByText(/stale preview/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Reset content data…' })).toBeTruthy()
+  })
 
   it('locks the confirm text and password while the reset request is out', async () => {
     // Its answer clears both.

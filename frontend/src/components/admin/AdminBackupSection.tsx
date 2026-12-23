@@ -416,12 +416,16 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
   const [preflight, setPreflight] = useState<RestorePreflightResponse | null>(null)
   const [preflightLoading, setPreflightLoading] = useState(false)
   const [preflightError, setPreflightError] = useState<string | null>(null)
+  const [preflightReloadKey, setPreflightReloadKey] = useState(0)
 
   // ---- reset feature ----
   const [resetPanelOpen, setResetPanelOpen] = useState(false)
   const [resetPreflight, setResetPreflight] = useState<ResetPreflightResponse | null>(null)
   const [resetPreflightError, setResetPreflightError] = useState<string | null>(null)
   const [resetPreflightLoading, setResetPreflightLoading] = useState(false)
+  // The panel can be closed, and opened again, while its load is out; only
+  // the latest load may fill it.
+  const resetPreflightSeqRef = useRef(0)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [resetConfirmText, setResetConfirmText] = useState('')
   const [resetPassword, setResetPassword] = useState('')
@@ -998,9 +1002,10 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
       // the request that replaced it.
       .finally(() => { if (!ctrl.signal.aborted) setPreflightLoading(false) })
     return () => ctrl.abort()
-  }, [stagedRestore?.stage_id])
+  }, [stagedRestore?.stage_id, preflightReloadKey])
 
   async function onOpenResetPanel() {
+    const seq = ++resetPreflightSeqRef.current
     setResetError(null)
     setResetPreflightError(null)
     // Not the last opening's figures while this one's load is out.
@@ -1009,16 +1014,18 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
     setResetPreflightLoading(true)
     try {
       const p = await adminGetResetPreflight()
-      setResetPreflight(p)
+      if (seq === resetPreflightSeqRef.current) setResetPreflight(p)
     } catch (err) {
-      setResetPreflightError(apiErrorMessage(err, t) || t('adminBackup.error.generic'))
+      if (seq === resetPreflightSeqRef.current) setResetPreflightError(apiErrorMessage(err, t) || t('adminBackup.error.generic'))
     } finally {
-      setResetPreflightLoading(false)
+      if (seq === resetPreflightSeqRef.current) setResetPreflightLoading(false)
     }
   }
 
   function onCancelResetPanel() {
+    resetPreflightSeqRef.current++
     setResetPanelOpen(false)
+    setResetPreflightLoading(false)
     setResetPreflight(null)
     setResetPreflightError(null)
   }
@@ -1543,6 +1550,7 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
             <Textarea
               value={note}
               onChange={(e) => setNote(e.target.value)}
+              maxLength={500}
               placeholder={t('adminBackup.notePlaceholder')}
               rows={2}
               // Also while the start request is in flight: what it sends is
@@ -1622,7 +1630,13 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
             </div>
           )}
           {!list ? (
-            <div style={{ color: 'var(--color-text-muted)', fontSize: 13 }}>—</div>
+            listError ? (
+              <Button size="sm" variant="secondary" onClick={() => { refreshList() }} style={{ marginTop: 'var(--space-2)' }}>
+                {t('adminDash.retry')}
+              </Button>
+            ) : (
+              <div style={{ color: 'var(--color-text-muted)', fontSize: 13 }}>—</div>
+            )
           ) : list.items.length === 0 ? (
             <div style={{ color: 'var(--color-text-muted)', fontSize: 13 }}>
               {t('adminBackup.list.empty')}
@@ -1763,7 +1777,7 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
       </Card>
 
       {/* PRE-RESTORE ROLLBACK DIRECTORIES (reclaim disk) */}
-      {rollbacks && rollbacks.items.length > 0 && (
+      {((rollbacks && rollbacks.items.length > 0) || rollbacksError) && (
         <Card>
           <div style={CARD_PAD}>
             <h4 style={{ margin: 0, marginBottom: 'var(--space-2)' }}>
@@ -1773,7 +1787,12 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
               {t('adminBackup.rollback.subtitle')}
             </p>
             {rollbacksError && <div style={ERROR_STYLE}>{rollbacksError}</div>}
-            <div style={{ overflowX: 'auto' }}>
+            {!rollbacks && (
+              <Button size="sm" variant="secondary" onClick={() => { refreshRollbacks() }} style={{ marginTop: 'var(--space-2)' }}>
+                {t('adminDash.retry')}
+              </Button>
+            )}
+            {rollbacks && rollbacks.items.length > 0 && <div style={{ overflowX: 'auto' }}>
               <table style={TABLE_STYLE}>
                 <thead>
                   <tr>
@@ -1808,7 +1827,7 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </div>
         </Card>
       )}
@@ -1912,7 +1931,10 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
               )}
               {preflightError && (
                 <div style={ERROR_STYLE}>
-                  {t('adminBackup.preflight.error', { error: preflightError })}
+                  <div>{t('adminBackup.preflight.error', { error: preflightError })}</div>
+                  <Button size="sm" variant="secondary" onClick={() => setPreflightReloadKey((k) => k + 1)} style={{ marginTop: 'var(--space-2)' }}>
+                    {t('adminDash.retry')}
+                  </Button>
                 </div>
               )}
               {preflight && (
@@ -2072,16 +2094,23 @@ export default function AdminBackupSection({ onBusyChange, leaveRef }: Props = {
                       <div>{t('adminBackup.reset.kept.settings')}</div>
                     </div>
                   </div>
-                  <div style={{ ...ROW, marginTop: 'var(--space-3)' }}>
-                    <Button variant="ghost" onClick={onCancelResetPanel}>
-                      {t('adminBackup.restore.cancel')}
-                    </Button>
-                    <Button variant="danger" onClick={onOpenResetConfirm}>
-                      {t('adminBackup.reset.button')}
-                    </Button>
-                  </div>
                 </div>
               )}
+              <div style={{ ...ROW, marginTop: 'var(--space-3)' }}>
+                <Button variant="ghost" onClick={onCancelResetPanel}>
+                  {t('adminBackup.restore.cancel')}
+                </Button>
+                {resetPreflightError && (
+                  <Button variant="secondary" onClick={onOpenResetPanel}>
+                    {t('adminDash.retry')}
+                  </Button>
+                )}
+                {resetPreflight && (
+                  <Button variant="danger" onClick={onOpenResetConfirm}>
+                    {t('adminBackup.reset.button')}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </div>
