@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Slide, TourSummary, adminPublishSlide, adminSetSlideUnlisted, adminPreviewLinkProps, isManagerOrAboveFromToken, tourConflictOf, tourVisibilityApi } from '../../lib/api'
+import { Slide, TourSummary, adminPublishSlide, adminSetSlideUnlisted, adminPreviewLinkProps, tourConflictOf, tourVisibilityApi } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { logger } from '../../lib/logger'
 import { cssFilterString, imageAdjustFromSlide, isImageAdjustDefault } from '../../lib/imageAdjust'
@@ -53,7 +53,6 @@ function SlideList({
   onPatchSlideLocal, onPatchTourLocal, onConfirmUnpublish, onToursDrafted,
 }: Props) {
   const { t } = useI18n()
-
   // Surface publish-toggle failures to the user rather than only logging to
   // the console, which leaves the toggle visually un-flipped with no explanation.
   const [errMsg, setErrMsg] = useState('')

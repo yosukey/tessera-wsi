@@ -19,7 +19,7 @@ import { logger } from '../../lib/logger'
 import { formatInEmbeddedOffset } from '../../lib/admin/datetime'
 import { useI18n } from '../../lib/i18n'
 import { apiErrorMessage, localizedErrorDetail, withErrorDetail } from '../../lib/admin/apiError'
-import { MIN_PASSWORD_LEN } from '../../lib/admin/validation'
+import { MIN_PASSWORD_LEN, charCount } from '../../lib/admin/validation'
 
 const ROLE_TONE: Record<Role, 'brand' | 'success' | 'info'> = {
   admin: 'brand',
@@ -125,7 +125,7 @@ export default function AdminUsersSection({ me }: Props) {
       setCreateMsg({ text: t('adminUsers.passwordRequired'), tone: 'error' })
       return
     }
-    if (newPassword.length < MIN_PASSWORD_LEN) {
+    if (charCount(newPassword) < MIN_PASSWORD_LEN) {
       setCreateMsg({ text: t('adminUsers.err.passwordTooShort', { min: MIN_PASSWORD_LEN }), tone: 'error' })
       return
     }

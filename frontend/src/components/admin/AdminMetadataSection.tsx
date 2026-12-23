@@ -91,7 +91,6 @@ export default function AdminMetadataSection({
   canEditDisplaySettings, onDisplayDirtyChange,
 }: Props) {
   const { t } = useI18n()
-
   const [metaMsg, setMetaMsg] = useState('')
   const [mdSaving, setMdSaving] = useState(false)
   const [mdMsg, setMdMsg] = useState('')

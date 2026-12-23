@@ -144,7 +144,6 @@ export default function SlideEditModal({ slide, metaOptions, customMetaKeys, glo
   const [wsiStaging, setWsiStaging] = useState(false)
   const [wsiMsg, setWsiMsg] = useState<Feedback>(null)
   const [wsiDownloading, setWsiDownloading] = useState(false)
-
   const wsiFileRef = useRef<HTMLInputElement | null>(null)
   // Lazy-initialise from the slide prop so the very first render already
   // reflects the persisted DB values. Without this the form briefly renders

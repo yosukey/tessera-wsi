@@ -5,7 +5,7 @@ import { Badge, Button, FormField, Input, LockFieldset, Notice, Panel } from '..
 import { logger } from '../lib/logger'
 import { useI18n } from '../lib/i18n'
 import { apiErrorMessage, localizedErrorDetail, withErrorDetail } from '../lib/admin/apiError'
-import { MIN_PASSWORD_LEN } from '../lib/admin/validation'
+import { MIN_PASSWORD_LEN, charCount } from '../lib/admin/validation'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import AdminUsersSection from '../components/admin/AdminUsersSection'
 import AccountMfaSection from '../components/admin/AccountMfaSection'
@@ -104,7 +104,7 @@ export default function AdminAccount() {
     if (!pwCurrent) {
       setPwMsg(t('admin.passwordRequired')); setPwError(true); return
     }
-    if (pwNew.length < MIN_PASSWORD_LEN) {
+    if (charCount(pwNew) < MIN_PASSWORD_LEN) {
       setPwMsg(t('admin.passwordTooShort')); setPwError(true); return
     }
     if (pwNew !== pwConfirm) {

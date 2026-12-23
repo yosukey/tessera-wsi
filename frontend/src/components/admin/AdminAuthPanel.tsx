@@ -15,7 +15,7 @@ import {
 } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { apiErrorMessage, failureMessage, withErrorDetail } from '../../lib/admin/apiError'
-import { MIN_PASSWORD_LEN } from '../../lib/admin/validation'
+import { MIN_PASSWORD_LEN, charCount } from '../../lib/admin/validation'
 import { logger } from '../../lib/logger'
 import { useInFlight } from '../../hooks/useInFlight'
 import { LockFieldset } from '../ui'
@@ -162,7 +162,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
 
   // The server's minimum, said before the request; whether it was missed.
   const passwordTooShort = (password: string): boolean => {
-    if (password.length >= MIN_PASSWORD_LEN) return false
+    if (charCount(password) >= MIN_PASSWORD_LEN) return false
     setAuthMsg(t('adminUsers.err.passwordTooShort', { min: MIN_PASSWORD_LEN }))
     setAuthMsgIsError(true)
     return true
