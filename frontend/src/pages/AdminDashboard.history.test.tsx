@@ -57,7 +57,14 @@ vi.mock('../components/admin/SlideList', () => ({
   ),
 }))
 vi.mock('../components/admin/AdminMetadataSection', () => ({ default: () => null }))
-vi.mock('../components/admin/AdminViewerSettingsSection', () => ({ default: () => <div>SETTINGS-SECTION</div> }))
+vi.mock('../components/admin/AdminViewerSettingsSection', () => ({
+  default: (p: { onDirtyChange: (dirty: boolean) => void }) => (
+    <div>
+      SETTINGS-SECTION
+      <button type="button" onClick={() => p.onDirtyChange(true)}>edit settings</button>
+    </div>
+  ),
+}))
 vi.mock('../components/admin/AdminBackupSection', () => ({ default: () => null }))
 vi.mock('../components/admin/AdminExportHistorySection', () => ({ default: () => null }))
 vi.mock('../components/admin/UrlShareControl', () => ({ default: () => null }))
@@ -327,6 +334,68 @@ describe('AdminDashboard: leaving the Upload tab after an upload leaves no extra
     await finishUpload()
     fireEvent.click(screen.getByRole('button', { name: 'New Tour' }))
     expect(await screen.findByText('TOUR-PAGE')).toBeTruthy()
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/dashboard'))
+    expect(onGuardEntry()).toBe(false)
+  })
+})
+
+describe('AdminDashboard: Back with unsaved viewer settings', () => {
+  async function editSettings() {
+    mount()
+    fireEvent.click(await waitFor(() => tabButton('Settings')))
+    fireEvent.click(await screen.findByText('edit settings'))
+    await waitFor(() => expect(onGuardEntry()).toBe(true))
+  }
+
+  it('asks, from another tab as well, and one press leaves when confirmed', async () => {
+    const confirmSpy = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmSpy)
+    await editSettings()
+    fireEvent.click(tabButton('Upload'))
+    await waitFor(() => expect(screen.queryByText('edit settings')).toBeNull())
+    expect(onGuardEntry()).toBe(true)
+    await goBack()
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onGuardEntry()).toBe(true))
+    expect(window.location.pathname).toBe('/admin/dashboard')
+    confirmSpy.mockReturnValue(true)
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/prev'))
+    expect(confirmSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks once, and one press leaves, with unsaved Network edits on top', async () => {
+    const confirmSpy = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirmSpy)
+    await editSettings()
+    fireEvent.click(tabButton('Network'))
+    fireEvent.click(await screen.findByLabelText('Announce service via mDNS'))
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/prev'))
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tab switch that drops Network edits keeps guarding the settings', async () => {
+    const confirmSpy = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirmSpy)
+    await editSettings()
+    fireEvent.click(tabButton('Network'))
+    fireEvent.click(await screen.findByLabelText('Announce service via mDNS'))
+    fireEvent.click(tabButton('Settings'))
+    expect(await screen.findByText('edit settings')).toBeTruthy()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    confirmSpy.mockReturnValue(false)
+    await goBack()
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(onGuardEntry()).toBe(true))
+    expect(window.location.pathname).toBe('/admin/dashboard')
+  })
+
+  it('a confirmed header link leaves no extra Back press', async () => {
+    await editSettings()
+    fireEvent.click(screen.getByText('Account'))
+    expect(await screen.findByText('ACCOUNT-PAGE')).toBeTruthy()
     await goBack()
     await waitFor(() => expect(window.location.pathname).toBe('/admin/dashboard'))
     expect(onGuardEntry()).toBe(false)

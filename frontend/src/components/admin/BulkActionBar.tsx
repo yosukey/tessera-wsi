@@ -20,6 +20,7 @@ type Props = {
   // every poll's byte count (see PhaseStatus).
   exportPhase?: string | null
   onSelectAll: () => void
+  onDeselectAll: () => void
   onClear: () => void
   onBulkPublish: (publish: boolean) => void
   onBulkDelete: () => void
@@ -29,7 +30,7 @@ type Props = {
 
 export default function BulkActionBar({
   selectedCount, totalVisible, allVisibleSelected, canManage, canExport, busy, exportBusy,
-  exportProgress, exportPhase, onSelectAll, onClear, onBulkPublish, onBulkDelete, onOpenCategory, onExportSelected,
+  exportProgress, exportPhase, onSelectAll, onDeselectAll, onClear, onBulkPublish, onBulkDelete, onOpenCategory, onExportSelected,
 }: Props) {
   const { t } = useI18n()
   return (
@@ -40,6 +41,7 @@ export default function BulkActionBar({
       selectedLabel={t('adminDash.bulkSelected', { count: selectedCount })}
       busy={busy}
       onSelectAll={onSelectAll}
+      onDeselectAll={onDeselectAll}
       onClear={onClear}
     >
       <Button size="sm" variant="secondary" disabled={busy} onClick={() => onBulkPublish(true)}>

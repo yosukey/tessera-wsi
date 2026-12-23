@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   adminPublishSlide: vi.fn(),
   adminSetSlideUnlisted: vi.fn(),
-  isManagerOrAboveFromToken: vi.fn(() => true),
 }))
 vi.mock('../../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../../lib/api')>('../../lib/api')
@@ -48,6 +47,7 @@ function mount(
     <MemoryRouter>
       <I18nProvider>
         <SlideList
+          canManage
           slides={[SLIDE]}
           slideTours={slideTours}
           selected={new Set()}

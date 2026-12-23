@@ -26,8 +26,6 @@ const api = vi.hoisted(() => ({
   adminDuplicateTour: vi.fn(),
   clearAdminSession: vi.fn(),
   getRoleFromToken: vi.fn(),
-  isAdminFromToken: vi.fn(),
-  isManagerOrAboveFromToken: vi.fn(),
 }))
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
@@ -41,7 +39,7 @@ vi.mock('../components/admin/SlideList', async () => {
   const R = await vi.importActual<typeof import('react')>('react')
   return {
     default: R.memo((p: {
-      slides: { id: number; title: string; is_published?: boolean }[]
+      slides: { id: number; title: string; is_published?: boolean; attributes?: Record<string, string[]> }[]
       slideTours: Record<number, { id: number; title: string; is_published: boolean; revision?: number | null; attributes?: Record<string, string[]> | null }[]>
       onDeleteSlide: (id: number, title: string) => void
       onCreateTour: (id: number) => void
@@ -70,6 +68,7 @@ vi.mock('../components/admin/SlideList', async () => {
               </button>
               <button onClick={() => p.onToursDrafted(s.id)}>drafted {s.title}</button>
               <i data-testid={`pub-${s.id}`}>{String(s.is_published)}</i>
+              <i data-testid={`attrs-${s.id}`}>{JSON.stringify(s.attributes ?? {})}</i>
               {(p.slideTours[s.id] || []).map((t) => (
                 <span key={t.id}>
                   <button onClick={() => p.onToggleSelectTour(t.id)}>select tour {t.id}</button>
@@ -98,7 +97,7 @@ vi.mock('../components/admin/SlideEditModal', () => ({
   ),
 }))
 // The sidebar sections expose just what the dashboard hands them: the Metadata
-// tab's refresh signal, the Network tab's dirty report and guard exit, the
+// tab's refresh signal and dirty report, the Settings tab's, the Network tab's dirty report and guard exit, the
 // import callback, sending report and guard exit.
 const sections = vi.hoisted(() => ({
   networkDirty: false, networkLeave: vi.fn(), importSending: false, importLeave: vi.fn(),
@@ -110,13 +109,25 @@ vi.mock('../components/admin/AdminUploadSection', () => ({
   ),
 }))
 vi.mock('../components/admin/AdminMetadataSection', () => ({
-  default: (p: { countsRefreshSignal: number }) => <i data-testid="meta-signal">{p.countsRefreshSignal}</i>,
+  default: (p: { countsRefreshSignal: number; onDisplayDirtyChange: (dirty: boolean) => void }) => (
+    <>
+      <i data-testid="meta-signal">{p.countsRefreshSignal}</i>
+      <button onClick={() => p.onDisplayDirtyChange(true)}>edit display lists</button>
+    </>
+  ),
 }))
 vi.mock('../components/admin/AdminViewerSettingsSection', () => ({
-  default: (p: { form: { values: { siteTitle: string; maxIndexItems: number }; savedSnapshot: string } }) => (
-    <i data-testid="vs-form">
-      {`${p.form.values.siteTitle}|${p.form.values.maxIndexItems}|${p.form.savedSnapshot ? 'baseline' : 'none'}`}
-    </i>
+  default: (p: {
+    form: { values: { siteTitle: string; maxIndexItems: number }; savedSnapshot: string }
+    onDirtyChange: (dirty: boolean) => void
+  }) => (
+    <>
+      <i data-testid="vs-form">
+        {`${p.form.values.siteTitle}|${p.form.values.maxIndexItems}|${p.form.savedSnapshot ? 'baseline' : 'none'}`}
+      </i>
+      <button onClick={() => p.onDirtyChange(true)}>edit settings</button>
+      <button onClick={() => p.onDirtyChange(false)}>save settings</button>
+    </>
   ),
 }))
 vi.mock('../components/admin/AdminNetworkAuthSection', async () => {
@@ -195,8 +206,6 @@ beforeEach(() => {
   listRenders.confirmed = []
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
   vi.stubGlobal('confirm', () => true)
-  api.isAdminFromToken.mockReturnValue(false)
-  api.isManagerOrAboveFromToken.mockReturnValue(true)
   api.getRoleFromToken.mockReturnValue('manager')
   api.adminMe.mockResolvedValue({ id: 1, username: 'm', role: 'manager', role_permissions: {} })
   api.adminListSlides.mockResolvedValue(SLIDES)
@@ -436,6 +445,93 @@ describe('AdminDashboard bulk actions', () => {
     expect(alertSpy).not.toHaveBeenCalled()
   })
 
+  // Selects Liver and Kidney, then filters the list down to Liver.
+  async function selectTwoAndFilterToLiver() {
+    mount()
+    fireEvent.click(await screen.findByText('select Liver'))
+    fireEvent.click(screen.getByText('select Kidney'))
+    fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: 'Liver' } })
+    await waitFor(() => expect(screen.queryByText('select Kidney')).toBeNull())
+  }
+  const showAll = async () => {
+    fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: '' } })
+    await screen.findByText('select Kidney')
+  }
+
+  it.each([
+    ['publish', () => {
+      api.adminBulkPublishSlides.mockResolvedValue({
+        ok: true, results: [{ slide_id: 1, ok: true, is_published: true, cascaded_tours: 0, error: null }],
+      })
+      fireEvent.click(screen.getByRole('button', { name: /^Publish$/ }))
+    }],
+    ['delete', () => {
+      api.adminBulkDeleteSlides.mockResolvedValue({ ok: true, deleted: [1], not_found: [], failed: [] })
+      fireEvent.click(screen.getByRole('button', { name: /^Delete$/ }))
+    }],
+    ['category change', () => {
+      api.adminBulkSlideAttributes.mockResolvedValue({ ok: true, changed: [1], not_found: [] })
+      fireEvent.click(screen.getByRole('button', { name: /Category|Categories/i }))
+      fireEvent.click(screen.getByText('apply category'))
+    }],
+  ])('a bulk %s leaves a selected slide that is filtered out alone, and selected', async (_what, act_) => {
+    await selectTwoAndFilterToLiver()
+    act_()
+    await waitFor(() => expect(screen.queryByText('1 selected')).toBeNull())
+    await showAll()
+    expect(screen.getByText('1 selected')).toBeTruthy()
+  })
+
+  it('select all adds the visible slides, unticking it drops only those, Clear drops everything', async () => {
+    await selectTwoAndFilterToLiver()
+    const all = () => screen.getByRole('checkbox', { name: /^Select all/ })
+    expect((all() as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(all())
+    expect(screen.queryByText('1 selected')).toBeNull()
+    fireEvent.click(screen.getByText('select Liver'))
+    await showAll()
+    expect(screen.getByText('2 selected')).toBeTruthy()
+    fireEvent.click(all())
+    expect(screen.getByText('3 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.queryByText(/ selected$/)).toBeNull()
+  })
+
+  it('a bulk publish keeps the slides it skipped selected, not those that are gone', async () => {
+    vi.stubGlobal('alert', vi.fn())
+    api.adminBulkPublishSlides.mockResolvedValue({
+      ok: true,
+      results: [
+        { slide_id: 1, ok: true, is_published: true, cascaded_tours: 0, error: null },
+        { slide_id: 2, ok: false, is_published: false, cascaded_tours: 0, error: 'missing_fields' },
+        { slide_id: 3, ok: false, is_published: false, cascaded_tours: 0, error: 'not_found' },
+      ],
+    })
+    mount()
+    for (const s of ['Liver', 'Kidney', 'Lung']) fireEvent.click(await screen.findByText(`select ${s}`))
+    fireEvent.click(screen.getByRole('button', { name: /^Publish$/ }))
+    expect(await screen.findByText('1 selected')).toBeTruthy()
+    fireEvent.click(screen.getByText('select Kidney'))
+    expect(screen.queryByText(/ selected$/)).toBeNull()
+  })
+
+  it('after a bulk unpublish whose tours refresh fails, the cascaded tours show as drafts', async () => {
+    vi.stubGlobal('alert', vi.fn())
+    api.adminListAllTours.mockResolvedValue([
+      { id: 10, slide_id: 1, title: 'Liver tour', is_published: true, revision: 4, public_id: 'tp10' },
+    ])
+    api.adminBulkPublishSlides.mockResolvedValue({
+      ok: true,
+      results: [{ slide_id: 1, ok: true, is_published: false, cascaded_tours: 1, error: null }],
+    })
+    mount()
+    fireEvent.click(await screen.findByText('select Liver'))
+    await waitFor(() => expect(screen.getByTestId('tours-1').textContent).toBe('10:true:4'))
+    api.adminListAllTours.mockRejectedValue(new RateLimitError())
+    fireEvent.click(screen.getByRole('button', { name: /^Unpublish$/ }))
+    await waitFor(() => expect(screen.getByTestId('tours-1').textContent).toBe('10:false:5'))
+  })
+
   it('after a committed bulk category change whose refresh fails: stale-list notice, not "failed to update categories"', async () => {
     const alertSpy = vi.fn()
     vi.stubGlobal('alert', alertSpy)
@@ -449,6 +545,30 @@ describe('AdminDashboard bulk actions', () => {
     await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
     expect(alertSpy.mock.calls[0][0]).toMatch(/could not be refreshed/i)
     expect(alertSpy.mock.calls[0][0]).not.toMatch(/failed to update categories/i)
+    // The listed slide carries the change, or the next edit would save it away.
+    expect(screen.getByTestId('attrs-1').textContent).toBe('{"organ":["Liver"]}')
+    expect(screen.getByTestId('attrs-2').textContent).toBe('{}')
+  })
+
+  it('refuses to delete a slide that is being exported', async () => {
+    const alertSpy = vi.fn()
+    vi.stubGlobal('alert', alertSpy)
+    asAdmin()
+    api.adminStartExport.mockReturnValue(new Promise(() => {}))
+    mount()
+    fireEvent.click(await screen.findByText('select Liver'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Export selected' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Delete$/ }))
+    fireEvent.click(screen.getByText('delete Liver'))
+    expect(alertSpy.mock.calls.map((c) => c[0])).toEqual(Array(2).fill(expect.stringMatching(/being exported cannot be deleted/)))
+    expect(api.adminBulkDeleteSlides).not.toHaveBeenCalled()
+    expect(api.adminDeleteSlide).not.toHaveBeenCalled()
+    // The others can go, and the running export stays on screen without a selection.
+    fireEvent.click(screen.getByText('select Liver'))
+    expect(screen.getAllByText(/^Exporting the selected slides/).length).toBeGreaterThan(0)
+    api.adminDeleteSlide.mockResolvedValue(undefined)
+    fireEvent.click(screen.getByText('delete Lung'))
+    await waitFor(() => expect(api.adminDeleteSlide).toHaveBeenCalledWith(3))
   })
 })
 
@@ -637,17 +757,18 @@ describe('AdminDashboard tour bulk actions', () => {
     await waitFor(() => expect(screen.getByTestId('tours-1').textContent).toBe('10:true:4'))
   })
 
-  it("does not show the slides' export error above the tour bar", async () => {
-    api.isAdminFromToken.mockReturnValue(true)
-    api.adminStartExport.mockRejectedValue(new Error('export refused'))
+  it("keeps the slides' export error on screen, named as such, until dismissed", async () => {
+    asAdmin()
+    api.adminStartExport.mockRejectedValue(new RateLimitError())
     mount()
     fireEvent.click(await screen.findByText('select Liver'))
     fireEvent.click(await screen.findByRole('button', { name: 'Export selected' }))
-    // Shown with the slide bar, where it belongs.
-    expect((await screen.findByRole('alert')).textContent).toMatch(/export refused/)
+    expect((await screen.findByRole('alert')).textContent).toMatch(/^The export failed.*Too many requests/i)
     fireEvent.click(screen.getByText('select Liver'))
     fireEvent.click(screen.getByText('select tour 10'))
     expect(tourBar()).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toMatch(/^The export failed/)
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -684,11 +805,45 @@ const tabButton = (name: string) =>
   screen.queryAllByRole('button').find((b) => b.textContent === name) ?? null
 
 function asAdmin() {
-  api.isAdminFromToken.mockReturnValue(true)
   api.getRoleFromToken.mockReturnValue('admin')
   api.adminMe.mockResolvedValue({ id: 1, username: 'a', role: 'admin', role_permissions: {} })
   api.adminGetViewerSettings.mockResolvedValue({})
 }
+
+describe('AdminDashboard first load failure', () => {
+  it('says the slides could not be loaded, not that none match, and retries', async () => {
+    api.adminListSlides.mockRejectedValueOnce(new RateLimitError())
+    mount()
+    expect(await screen.findByText('The slide list could not be loaded.')).toBeTruthy()
+    // No list at all: an empty one would read "No slides match the current filters".
+    expect(listRenders.lengths).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('delete Liver')).toBeTruthy()
+    expect(screen.queryByText('The slide list could not be loaded.')).toBeNull()
+  })
+
+  it('says the metadata options could not be loaded, and retries', async () => {
+    api.adminListMetadataOptions.mockRejectedValueOnce(new RateLimitError())
+    mount()
+    expect(await screen.findByText(/^The metadata options could not be loaded/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByText(/^The metadata options could not be loaded/)).toBeNull())
+    expect(api.adminListMetadataOptions).toHaveBeenCalledTimes(2)
+  })
+
+  it("asks again for a manager's overlay defaults when the slide editor opens without them", async () => {
+    api.staffGetViewerOverlayDefaults.mockRejectedValueOnce(new RateLimitError())
+    mount()
+    const edit = await screen.findByText('edit Liver')
+    await waitFor(() => expect(api.staffGetViewerOverlayDefaults).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    fireEvent.click(edit)
+    await waitFor(() => expect(api.staffGetViewerOverlayDefaults).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    fireEvent.click(edit)
+    expect(api.staffGetViewerOverlayDefaults).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('AdminDashboard tours list load failure', () => {
   it('shows a notice with a retry instead of silently dropping the tours', async () => {
@@ -852,8 +1007,26 @@ describe('AdminDashboard sidebar tabs per role', () => {
     }
   })
 
+  it('keeps the slide editor open when the login token expires', async () => {
+    mount()
+    fireEvent.click(await screen.findByText('edit Liver'))
+    expect(screen.getByText('save edit')).toBeTruthy()
+    // An expired token no longer names a role.
+    api.getRoleFromToken.mockReturnValue(null)
+    fireEvent.click(screen.getByText('select Kidney'))
+    expect(screen.getByText('save edit')).toBeTruthy()
+    expect(tabButton('Metadata')).toBeTruthy()
+  })
+
+  it('loads the viewer settings once /me names the role, when the token does not', async () => {
+    // e.g. a browser clock running ahead: the token looks expired.
+    asAdmin()
+    api.getRoleFromToken.mockReturnValue(null)
+    mount()
+    await waitFor(() => expect(api.adminGetViewerSettings).toHaveBeenCalledTimes(1))
+  })
+
   it('keeps an instructor on the instructor tabs when /me fails, and retries /me', async () => {
-    api.isManagerOrAboveFromToken.mockReturnValue(false)
     api.getRoleFromToken.mockReturnValue('instructor')
     api.adminMe
       .mockRejectedValueOnce(new RateLimitError())
@@ -1111,6 +1284,73 @@ describe('AdminDashboard unsaved Network edits', () => {
     fireEvent.click(tabButton('Settings')!)
     expect(confirmSpy).toHaveBeenCalledTimes(2)
     expect(screen.getByText('NETWORK-SECTION')).toBeTruthy()
+  })
+})
+
+describe('AdminDashboard unsaved viewer settings and display lists', () => {
+  async function edit(tab: string, button: string) {
+    asAdmin()
+    render(
+      <MemoryRouter initialEntries={['/admin/dashboard']}>
+        <I18nProvider>
+          <Routes>
+            <Route path="/admin/dashboard" element={<AdminDashboard />} />
+            <Route path="/admin/account" element={<div>ACCOUNT-PAGE</div>} />
+            <Route path="/admin/tours/:id" element={<div>TOUR-EDITOR</div>} />
+            <Route path="/admin" element={<div>LOGIN-PAGE</div>} />
+          </Routes>
+        </I18nProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText('delete Liver')
+    fireEvent.click(await waitFor(() => tabButton(tab)!))
+    fireEvent.click(screen.getByText(button))
+  }
+  const reloadAsks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+
+  it.each([
+    ['Settings', 'edit settings'],
+    ['Metadata', 'edit display lists'],
+  ])('%s: asks before leaving the dashboard from any tab, not before a tab switch', async (tab, button) => {
+    const confirmSpy = vi.fn((_msg?: string) => false)
+    vi.stubGlobal('confirm', confirmSpy)
+    await edit(tab, button)
+    fireEvent.click(tabButton('Upload')!)
+    expect(await screen.findByText('start upload')).toBeTruthy()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Account'))
+    fireEvent.click(screen.getByText('edit tour of Liver'))
+    fireEvent.click(screen.getByText('tour Liver'))
+    expect(confirmSpy.mock.calls.map((c) => c[0])).toEqual(
+      Array(3).fill('You have unsaved changes that will be lost. Leave anyway?'))
+    expect(reloadAsks()).toBe(true)
+    confirmSpy.mockImplementation((msg) => msg === 'Log out?')
+    fireEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    expect(api.clearAdminSession).not.toHaveBeenCalled()
+    confirmSpy.mockReturnValue(true)
+    fireEvent.click(screen.getByText('Account'))
+    expect(await screen.findByText('ACCOUNT-PAGE')).toBeTruthy()
+  })
+
+  it('asks nothing once they are saved', async () => {
+    const confirmSpy = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmSpy)
+    await edit('Settings', 'edit settings')
+    fireEvent.click(screen.getByText('save settings'))
+    expect(reloadAsks()).toBe(false)
+    fireEvent.click(screen.getByText('Account'))
+    expect(await screen.findByText('ACCOUNT-PAGE')).toBeTruthy()
+    expect(confirmSpy).not.toHaveBeenCalled()
+  })
+
+  it('asks once when the open tab has unsaved edits of its own too', async () => {
+    const confirmSpy = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmSpy)
+    sections.networkDirty = true
+    await edit('Settings', 'edit settings')
+    fireEvent.click(tabButton('Network')!)
+    fireEvent.click(screen.getByText('Account'))
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
   })
 })
 

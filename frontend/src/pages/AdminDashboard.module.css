@@ -40,3 +40,10 @@
     min-width: 0;
   }
 }
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  border-bottom: 1px solid var(--color-border);
+}

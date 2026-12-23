@@ -23,6 +23,8 @@ function tourAttributeSummary(attrs: Record<string, string[]> | null | undefined
 type Props = {
   slides: Slide[]
   slideTours: Record<number, TourSummary[]>
+  // Whether this role may edit and delete slides (manager and above).
+  canManage: boolean
   selected: Set<number>
   onToggleSelect: (slideId: number) => void
   // Tours are selected separately from slides (see TourBulkActionBar).
@@ -47,11 +49,11 @@ type Props = {
 }
 
 function SlideList({
-  slides, slideTours, selected, onToggleSelect, selectedTours, onToggleSelectTour, onOpenEdit, onDeleteSlide, onCreateTour, onDuplicateTour, onLinkClick,
+  slides, slideTours, canManage, selected, onToggleSelect, selectedTours, onToggleSelectTour, onOpenEdit, onDeleteSlide, onCreateTour, onDuplicateTour, onLinkClick,
   onPatchSlideLocal, onPatchTourLocal, onConfirmUnpublish, onToursDrafted,
 }: Props) {
   const { t } = useI18n()
-  const canManageSlide = isManagerOrAboveFromToken()
+
   // Surface publish-toggle failures to the user rather than only logging to
   // the console, which leaves the toggle visually un-flipped with no explanation.
   const [errMsg, setErrMsg] = useState('')
@@ -344,7 +346,7 @@ function SlideList({
                   {s.is_published ? t('adminDash.openViewer') : t('adminDash.openViewerDraft')}
                 </LinkButton>
                 <UrlShareControl path={`/slides/${s.public_id}`} downloadName={`slide-${s.id}`} mode="popover" />
-                {canManageSlide && (
+                {canManage && (
                   <>
                     <Button size="sm" variant="secondary" onClick={() => onOpenEdit(s)}>{t('adminDash.editMetadataBtn')}</Button>
                     <Button size="sm" variant="danger" onClick={() => onDeleteSlide(s.id, s.title || t('adminDash.slideFallback', { id: s.id }))}>{t('adminDash.deleteSlide')}</Button>

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useDialogFocus } from '../../hooks/useDialogFocus'
 import { useInFlight } from '../../hooks/useInFlight'
+import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard'
 import {
   MetadataOptions,
   Slide,
@@ -12,7 +13,6 @@ import {
   adminReplaceSlideWsi,
   adminUpdateSlide,
   isAbortError,
-  isAdminFromToken,
   isFileTooLargeError,
   isGatewayError,
   isNetworkError,
@@ -80,6 +80,8 @@ type Props = {
   // Credit texts already used on other slides, offered as completions so
   // slides from the same source are credited identically.
   creditSuggestions?: string[]
+  // Downloading the raw WSI file is admin-only.
+  canDownloadWsi: boolean
   onClose: () => void
   onSaved: () => Promise<void>
 }
@@ -121,7 +123,7 @@ function metaBaselineFromSlide(s: Slide): MetadataBaseline {
   }
 }
 
-export default function SlideEditModal({ slide, metaOptions, customMetaKeys, globalOverlays, creditSuggestions = [], onClose, onSaved }: Props) {
+export default function SlideEditModal({ slide, metaOptions, customMetaKeys, globalOverlays, creditSuggestions = [], canDownloadWsi, onClose, onSaved }: Props) {
   const { t } = useI18n()
   // Track text + tone so the success / danger styling doesn't depend on
   // locale-specific string equality with `t('adminDash.saved')` etc.,
@@ -142,7 +144,7 @@ export default function SlideEditModal({ slide, metaOptions, customMetaKeys, glo
   const [wsiStaging, setWsiStaging] = useState(false)
   const [wsiMsg, setWsiMsg] = useState<Feedback>(null)
   const [wsiDownloading, setWsiDownloading] = useState(false)
-  const canDownloadWsi = isAdminFromToken()
+
   const wsiFileRef = useRef<HTMLInputElement | null>(null)
   // Lazy-initialise from the slide prop so the very first render already
   // reflects the persisted DB values. Without this the form briefly renders
@@ -580,6 +582,15 @@ export default function SlideEditModal({ slide, metaOptions, customMetaKeys, glo
   // button) consult this guard.
   const uploadInFlight = replaceRequest.busy || wsiUploadProgress !== null
   const requestClose = () => { if (!uploadInFlight) onClose() }
+  // Leaving the page would drop the same feedback, and a reload or a closed
+  // tab the upload itself.
+  useUnsavedNavigationGuard(uploadInFlight, t('adminDash.replaceWsiLeaveConfirm'))
+  useEffect(() => {
+    if (!uploadInFlight) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [uploadInFlight])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

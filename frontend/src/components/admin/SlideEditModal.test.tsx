@@ -32,6 +32,7 @@ function mount(onSaved: () => Promise<void>) {
   return render(
     <I18nProvider>
       <SlideEditModal
+        canDownloadWsi={false}
         slide={SLIDE} metaOptions={{}} customMetaKeys={[]} globalOverlays={null}
         onClose={vi.fn()} onSaved={onSaved}
       />
@@ -132,6 +133,7 @@ describe('SlideEditModal image credit', () => {
     render(
       <I18nProvider>
         <SlideEditModal
+          canDownloadWsi={false}
           slide={stored} metaOptions={{}} customMetaKeys={[]} globalOverlays={null}
           onClose={vi.fn()} onSaved={vi.fn().mockResolvedValue(undefined)}
         />
@@ -165,6 +167,7 @@ describe('SlideEditModal metadata checks', () => {
     return render(
       <I18nProvider>
         <SlideEditModal
+          canDownloadWsi={false}
           slide={slide} metaOptions={{}} customMetaKeys={[]} globalOverlays={null}
           onClose={vi.fn()} onSaved={vi.fn().mockResolvedValue(undefined)}
         />
@@ -244,6 +247,17 @@ describe('SlideEditModal WSI replace', () => {
     await screen.findByText(verify)
   })
 
+  it('asks before a reload while the replace runs, and not once it has ended', async () => {
+    const reloadAsks = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    mount(vi.fn())
+    expect(reloadAsks()).toBe(false)
+    const call = await replacing()
+    await waitFor(() => expect(reloadAsks()).toBe(true))
+    act(() => call.fail(new Error('disk full')))
+    await screen.findByRole('button', { name: 'Replace WSI file' })
+    expect(reloadAsks()).toBe(false)
+  })
+
   it('refuses a file over the server cap without sending it, naming that cap', async () => {
     api.adminGetStorage.mockResolvedValue({ total_bytes: 0, free_bytes: 0, max_upload_bytes: 4 * 1024 ** 3 })
     mount(vi.fn())
@@ -282,6 +296,7 @@ describe('SlideEditModal a11y', () => {
     render(
       <I18nProvider>
         <SlideEditModal
+          canDownloadWsi={false}
           slide={{ ...SLIDE, macro_url: '/api/admin/slides/7/macro' } as Slide}
           metaOptions={{}} customMetaKeys={[]} globalOverlays={null}
           onClose={vi.fn()} onSaved={vi.fn()}

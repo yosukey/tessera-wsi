@@ -12,6 +12,9 @@ type Props = {
   selectedLabel: string
   busy: boolean
   onSelectAll: () => void
+  // Unticking the checkbox: the visible items only, the ones it ticked. Clear
+  // drops the whole selection.
+  onDeselectAll: () => void
   onClear: () => void
   // Names the bar as a group, when the page shows more than one.
   ariaLabel?: string
@@ -20,7 +23,7 @@ type Props = {
 
 export default function BulkSelectionBar({
   selectedCount, allVisibleSelected, selectAllLabel, selectedLabel, busy,
-  onSelectAll, onClear, ariaLabel, children,
+  onSelectAll, onDeselectAll, onClear, ariaLabel, children,
 }: Props) {
   const { t } = useI18n()
   return (
@@ -46,7 +49,7 @@ export default function BulkSelectionBar({
           // sent with, so a change made meanwhile would be undone unseen.
           disabled={busy}
           ref={el => { if (el) el.indeterminate = selectedCount > 0 && !allVisibleSelected }}
-          onChange={() => (allVisibleSelected ? onClear() : onSelectAll())}
+          onChange={() => (allVisibleSelected ? onDeselectAll() : onSelectAll())}
         />
         {selectAllLabel}
       </label>

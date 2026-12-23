@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import AboutDialog from '../components/AboutDialog'
+import LanguageSwitcher from '../components/LanguageSwitcher'
 import { Badge, LinkButton } from '../components/ui'
 import {
   Slide,
@@ -26,8 +27,6 @@ import {
   adminListMetadataOptions,
   getRoleFromToken,
   isAbortError,
-  isAdminFromToken,
-  isManagerOrAboveFromToken,
   isUnauthorizedError,
   staffGetViewerOverlayDefaults,
 } from '../lib/api'
@@ -36,10 +35,11 @@ import styles from './AdminDashboard.module.css'
 import { useViewportHeight } from '../hooks/useViewportHeight'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useInFlight } from '../hooks/useInFlight'
+import { useUnsavedNavigationGuard } from '../hooks/useUnsavedNavigationGuard'
 import { useStableCallback } from '../lib/useStableCallback'
 import { logger } from '../lib/logger'
 import { BASE_KEYS, META_DISPLAY_KEYS, displayFilename } from '../lib/admin/validation'
-import { apiErrorMessage, failureMessage, withErrorDetail } from '../lib/admin/apiError'
+import { failureMessage, withErrorDetail } from '../lib/admin/apiError'
 import { canViewAnalytics, canViewServer } from '../lib/admin/permissions'
 import { compareValues } from '../lib/naturalSort'
 import { useSlideExport } from '../lib/admin/useSlideExport'
@@ -62,6 +62,7 @@ import SlideFilterPanel from '../components/admin/SlideFilterPanel'
 import SlideList from '../components/admin/SlideList'
 import BulkActionBar from '../components/admin/BulkActionBar'
 import BulkCategoryModal from '../components/admin/BulkCategoryModal'
+import PhaseStatus from '../components/admin/PhaseStatus'
 import TourBulkActionBar from '../components/admin/TourBulkActionBar'
 import type { Visibility } from '../lib/visibility'
 
@@ -125,6 +126,17 @@ function groupToursBySlide(tours: TourSummary[]): Record<number, TourSummary[]> 
   const bySlide: Record<number, TourSummary[]> = {}
   for (const tour of tours) (bySlide[tour.slide_id] ||= []).push(tour)
   return bySlide
+}
+
+// `prev` without the ids a bulk action was sent with, except `keep` (those it
+// left undone). A selected row the action didn't cover (it is filtered out
+// right now) stays selected, and one unticked while the request was in flight
+// stays unticked.
+function withoutHandled(prev: Set<number>, sent: number[], keep: number[]): Set<number> {
+  const kept = new Set(keep)
+  const next = new Set(prev)
+  for (const id of sent) if (!kept.has(id)) next.delete(id)
+  return next
 }
 
 export default function AdminDashboard() {
@@ -228,6 +240,12 @@ export default function AdminDashboard() {
   // local to AdminSeasonalBackgroundsSection (the rest of the Settings form
   // is held here and survives the unmount), so leaving the tab asks first.
   const [seasonalDirty, setSeasonalDirty] = useState(false)
+  // Unsaved edits of the viewer settings (Settings tab) and of the display
+  // lists (Metadata tab), as their sections last reported them. Both forms are
+  // held here and survive a tab switch, so only leaving the dashboard drops
+  // them.
+  const [settingsDirty, setSettingsDirty] = useState(false)
+  const [displayDirty, setDisplayDirty] = useState(false)
   // True while AdminImportSection is sending a bundle, which unmounting the
   // section cancels: leaving the Import / Export tab asks first, as above.
   const [importSending, setImportSending] = useState(false)
@@ -260,6 +278,15 @@ export default function AdminDashboard() {
     showMetadataPanel: boolean
   } | null>(null)
 
+  // The role from /me, or from the login token until /me answers (or while it
+  // keeps failing), so the page never offers more than this role may use. The
+  // answer is kept: the token alone reads as "no role" once it has expired
+  // (or by a browser clock running ahead), which would take an open dialog,
+  // and the edits in it, off the screen.
+  const role: Role | null = me?.role ?? getRoleFromToken()
+  const isAdmin = role === 'admin'
+  const canManage = isAdmin || role === 'manager'
+
   // Non-admin path: the full viewer settings are admin-only, but a manager's
   // slide editor still needs the three overlay defaults, which are public.
   async function loadOverlayDefaults(signal?: AbortSignal) {
@@ -277,9 +304,9 @@ export default function AdminDashboard() {
   }
 
   async function loadViewerSettings(signal?: AbortSignal) {
-    if (!isAdminFromToken()) {
+    if (!isAdmin) {
       // Only the slide editor (manager+) consumes anything from here.
-      if (isManagerOrAboveFromToken()) await loadOverlayDefaults(signal)
+      if (canManage) await loadOverlayDefaults(signal)
       return
     }
     setVsLoadError(false)
@@ -337,11 +364,16 @@ export default function AdminDashboard() {
       })
     }
     loadMe(0)
-    refreshSlides(ctrl.signal).catch((err) => { if (!isAbortError(err)) logger.error('refreshSlides failed:', err) })
-    refreshMetadataOptions(ctrl.signal).catch((err) => { if (!isAbortError(err)) logger.error('refreshMetadataOptions failed:', err) })
-    loadViewerSettings(ctrl.signal)
+    loadSlides(ctrl.signal)
+    loadMetadataOptions(ctrl.signal)
     return () => { ctrl.abort(); clearTimeout(meRetry) }
   }, [])
+  useEffect(() => {
+    const ctrl = new AbortController()
+    loadViewerSettings(ctrl.signal)
+    return () => ctrl.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role])
 
   // The browser tab title follows the persisted site title and the locale, so
   // it lives in its own effect keyed on both (`t` changes when the Japanese
@@ -426,10 +458,41 @@ export default function AdminDashboard() {
     })
   }, [])
 
+  // False until the slide list has first arrived; `slides` is an empty
+  // placeholder until then, not an empty library.
+  const [slidesLoaded, setSlidesLoaded] = useState(false)
+  const [slidesLoadFailed, setSlidesLoadFailed] = useState(false)
+  const [metaOptionsLoadFailed, setMetaOptionsLoadFailed] = useState(false)
+
+  // The first load of the slide list and of the metadata options, and its
+  // retry: a failure is shown in the list's place / above it.
+  async function loadSlides(signal?: AbortSignal) {
+    setSlidesLoadFailed(false)
+    try {
+      await refreshSlides(signal)
+    } catch (err) {
+      if (isAbortError(err)) return
+      logger.error('refreshSlides failed:', err)
+      setSlidesLoadFailed(true)
+    }
+  }
+  async function loadMetadataOptions(signal?: AbortSignal) {
+    setMetaOptionsLoadFailed(false)
+    try {
+      await refreshMetadataOptions(signal)
+    } catch (err) {
+      if (isAbortError(err)) return
+      logger.error('refreshMetadataOptions failed:', err)
+      setMetaOptionsLoadFailed(true)
+    }
+  }
+
   async function refreshSlides(signal?: AbortSignal) {
     const s = await adminListSlides({ signal })
     if (signal?.aborted) return
     setSlides(s)
+    setSlidesLoaded(true)
+    setSlidesLoadFailed(false)
     // If the edit modal is open, point `edit` at the freshly fetched slide
     // object. Otherwise, after a save, closing and reopening the modal can
     // re-mount it with a slide reference whose values predate the save.
@@ -448,6 +511,7 @@ export default function AdminDashboard() {
     if (signal?.aborted) return
     setMetaOptions(r.options || {})
     setMetaOptionsLoaded(true)
+    setMetaOptionsLoadFailed(false)
   }
 
   // Re-fetch every slide's tours in one request and return them. The
@@ -469,7 +533,15 @@ export default function AdminDashboard() {
     }
   }
 
+  // Opening the slide editor tries once more for overlay defaults that never
+  // loaded: without them it can only show the overlay settings read-only.
+  const onOpenEdit = useStableCallback((slide: Slide) => {
+    if (savedOverlays === null) loadViewerSettings()
+    setEdit(slide)
+  })
+
   const onDeleteSlide = useStableCallback(async (slideId: number, title: string) => {
+    if (refuseWhileExporting([slideId])) return
     if (!confirm(t('adminDash.deleteSlideConfirm', { title }))) return
     await rowRequest.run(async () => {
       try {
@@ -501,14 +573,14 @@ export default function AdminDashboard() {
       alert(t('adminDash.tourCreatedUploadRunning'))
       return
     }
-    leaveTab(() => nav(`/admin/tours/${id}`))
+    leavePage(() => nav(`/admin/tours/${id}`))
   }
 
   // The new tour opens in its editor, leaving the dashboard the way a header
-  // link does (see mayLeaveTab / leaveTab below). What leaving would drop is
+  // link does (see mayLeave / leavePage below). What leaving would drop is
   // confirmed before the title prompt, not once the tour exists.
   const onCreateTour = useStableCallback(async (slideId: number) => {
-    if (!mayLeaveTab()) return
+    if (!mayLeave('page')) return
     const raw = prompt(t('adminDash.tourTitlePrompt'), t('adminDash.tourTitleDefault', { slideId, count: ((slideTours[slideId] || []).length + 1) }))
     if (raw === null) return
     const title = raw.trim()
@@ -526,7 +598,7 @@ export default function AdminDashboard() {
 
   // The copy opens in its editor, as a new tour does.
   const onDuplicateTour = useStableCallback(async (tour: TourSummary) => {
-    if (!mayLeaveTab()) return
+    if (!mayLeave('page')) return
     // Room for the suffix within the 255-character title limit.
     const raw = prompt(t('adminDash.duplicateTourPrompt'), t('adminDash.duplicateTourTitleDefault', { title: tour.title.slice(0, 240) }))
     if (raw === null) return
@@ -730,13 +802,10 @@ export default function AdminDashboard() {
     })
   }
 
-  // The role from /me, or from the login token until /me answers (or while it
-  // keeps failing), so the tabs never show more than this role may use.
-  const role: Role | null = me?.role ?? getRoleFromToken()
   // The per-role permission flags only come with /me; an admin's token role
   // is enough before then.
-  const canSeeAnalytics = role === 'admin' || (!!me && canViewAnalytics(me))
-  const canSeeServer = role === 'admin' || (!!me && canViewServer(me))
+  const canSeeAnalytics = isAdmin || (!!me && canViewAnalytics(me))
+  const canSeeServer = isAdmin || (!!me && canViewServer(me))
 
   const tabs = useMemo(() => tabsForRole(role), [role])
   // The tab actually shown: the chosen one while this role has it.
@@ -769,44 +838,58 @@ export default function AdminDashboard() {
   // a tour editor, creating a tour and logging out all unmount the active
   // section: AdminNetworkAuthSection silently drops its in-progress IP-rule /
   // auth / LDAP changes, AdminImportSection cancels a bundle upload whose body
-  // is still being sent. Each exit asks first while something is at stake.
+  // is still being sent. All but the tab switch also drop the edits held here
+  // (heldEditsDirty). Each exit asks first while something is at stake.
   // Returns whether to go ahead. (The sections guard reload / tab close and
-  // browser Back themselves.)
-  const mayLeaveTab = (): boolean => {
-    if (activeTab === 'network' && networkDirty) return window.confirm(t('adminDash.unsavedChangesConfirm'))
-    if (activeTab === 'settings' && seasonalDirty) return window.confirm(t('adminDash.unsavedChangesConfirm'))
-    if (activeTab === 'import' && importSending) return window.confirm(t('adminImport.uploadLeaveConfirm'))
-    if (activeTab === 'backup' && backupBusy) return window.confirm(t('adminBackup.busyLeaveConfirm'))
-    return true
+  // browser Back themselves; the edits held here are guarded below.)
+  const heldEditsDirty = settingsDirty || displayDirty
+  const mayLeave = (what: 'tab' | 'page'): boolean => {
+    const questions = new Set<string>()
+    if (activeTab === 'network' && networkDirty) questions.add(t('adminDash.unsavedChangesConfirm'))
+    if (activeTab === 'settings' && seasonalDirty) questions.add(t('adminDash.unsavedChangesConfirm'))
+    if (activeTab === 'import' && importSending) questions.add(t('adminImport.uploadLeaveConfirm'))
+    if (activeTab === 'backup' && backupBusy) questions.add(t('adminBackup.busyLeaveConfirm'))
+    if (what === 'page' && heldEditsDirty) questions.add(t('adminDash.unsavedChangesConfirm'))
+    return [...questions].every((q) => window.confirm(q))
   }
-  // mayLeaveTab for an exit that follows at once: a second click on the way
+  // mayLeave for an exit that follows at once: a second click on the way
   // out (a double click) doesn't ask again.
-  const confirmLeaveTab = (): boolean => {
-    if (!mayLeaveTab()) return false
+  const confirmLeave = (what: 'tab' | 'page'): boolean => {
+    if (!mayLeave(what)) return false
     setNetworkDirty(false)
     setSeasonalDirty(false)
     setImportSending(false)
     setBackupBusy(false)
+    if (what === 'page') {
+      setSettingsDirty(false)
+      setDisplayDirty(false)
+    }
     return true
   }
 
   // Those exits, once confirmed (or with nothing at stake), run through the
-  // navigation guard of the active section while it has one: the guard steps
-  // back off the history entry it pushed (for unsaved edits, an upload run or
-  // a bundle being sent, and still in place after a save or once the upload
-  // is done) first, which would otherwise stay behind and cost Back an extra
-  // press from the next page. Only one tab's section is mounted at a time.
+  // navigation guard of the active section while it has one, or the
+  // dashboard's own: the guard steps back off the history entry it pushed
+  // (for unsaved edits, an upload run or a bundle being sent, and still in
+  // place after a save or once the upload is done) first, which would
+  // otherwise stay behind and cost Back an extra press from the next page.
+  // Only one tab's section is mounted at a time.
+  const leaveHeldEdits = useUnsavedNavigationGuard(heldEditsDirty, t('adminDash.unsavedChangesConfirm'))
   const tabLeaveRef = useRef<((go: () => void) => void) | null>(null)
-  const leaveTab = (go: () => void) => {
-    const leave = tabLeaveRef.current
-    if (leave) leave(go)
-    else go()
-  }
+  const leavePage = (go: () => void) => (tabLeaveRef.current ?? leaveHeldEdits)(go)
+  useEffect(() => {
+    if (!heldEditsDirty) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [heldEditsDirty])
 
   const requestTabSwitch = (tab: SidebarTab) => {
     if (tab === activeTab) return
-    if (!confirmLeaveTab()) return
-    leaveTab(() => setSidebarTab(tab))
+    if (!confirmLeave('tab')) return
+    // With edits still held here the guard's entry stays: it is theirs too.
+    if (heldEditsDirty) setSidebarTab(tab)
+    else leavePage(() => setSidebarTab(tab))
   }
 
   // A click on an in-app link to another admin page. A modified click (new
@@ -815,8 +898,8 @@ export default function AdminDashboard() {
   const onLeaveLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, to: string) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
     e.preventDefault()
-    if (!confirmLeaveTab()) return
-    leaveTab(() => nav(to))
+    if (!confirmLeave('page')) return
+    leavePage(() => nav(to))
   }
   // Props for the header's in-app links.
   const headerLink = (to: string) => ({
@@ -830,9 +913,9 @@ export default function AdminDashboard() {
   // drop it.
   const onLogout = () => {
     if (!window.confirm(t('admin.logoutConfirm'))) return
-    if (!confirmLeaveTab()) return
+    if (!confirmLeave('page')) return
     clearAdminSession()
-    leaveTab(() => nav('/admin'))
+    leavePage(() => nav('/admin'))
   }
 
   const clearAllSlideFilters = () => {
@@ -852,20 +935,29 @@ export default function AdminDashboard() {
   const selectedVisibleIds = useMemo(() => selectedVisible.map(s => s.id), [selectedVisible])
   const allVisibleSelected = visibleSlides.length > 0 && selectedVisible.length === visibleSlides.length
 
-  // Bulk export (admin-only). Reuses the shared export driver; a failure is
-  // surfaced inline above the bulk-action bar.
+  // Bulk export (admin-only). Reuses the shared export driver. It outlives the
+  // selection it was started from, so a failure is shown above the
+  // bulk-action bars whatever is selected by then, until dismissed.
   const bulkExport = useSlideExport()
   const [bulkExportErr, setBulkExportErr] = useState('')
+  // The slides being exported: deleting one would fail the whole export.
+  const [exportingIds, setExportingIds] = useState<ReadonlySet<number>>(new Set())
+  const refuseWhileExporting = (ids: number[]): boolean => {
+    if (!bulkExport.exporting || !ids.some((id) => exportingIds.has(id))) return false
+    alert(t('adminDash.deleteWhileExporting'))
+    return true
+  }
   // Bumped after a successful export so the Import/Export tab's history list
   // refetches and shows the freshly-generated bundle.
   const [exportHistorySignal, setExportHistorySignal] = useState(0)
   async function onBulkExport() {
     setBulkExportErr('')
+    setExportingIds(new Set(selectedVisibleIds))
     try {
       await bulkExport.exportSlides(selectedVisibleIds)
       setExportHistorySignal((n) => n + 1)
     } catch (err) {
-      setBulkExportErr(apiErrorMessage(err, t))
+      setBulkExportErr(failureMessage(t('adminDash.exportFailed'), err, t))
     }
   }
 
@@ -889,7 +981,10 @@ export default function AdminDashboard() {
       return next
     })
   }, [])
-  const selectAllVisibleTours = () => setSelectedTours(new Set(visibleTours.map(tour => tour.id)))
+  // Select all and its opposite work on the visible rows only; Clear empties
+  // the selection, filtered-out rows included.
+  const selectAllVisibleTours = () => setSelectedTours(prev => new Set([...prev, ...visibleTours.map(tour => tour.id)]))
+  const deselectVisibleTours = () => setSelectedTours(prev => withoutHandled(prev, visibleTours.map(tour => tour.id), []))
   const clearTourSelection = () => setSelectedTours(new Set())
 
   const toggleSelect = useCallback((slideId: number) => {
@@ -899,7 +994,8 @@ export default function AdminDashboard() {
       return next
     })
   }, [])
-  const selectAllVisible = () => setSelected(new Set(visibleSlides.map(s => s.id)))
+  const selectAllVisible = () => setSelected(prev => new Set([...prev, ...visibleSlides.map(s => s.id)]))
+  const deselectVisible = () => setSelected(prev => withoutHandled(prev, visibleSlides.map(s => s.id), []))
   const clearSelection = () => setSelected(new Set())
 
   // The bulk actions below have already COMMITTED on the server by the time they
@@ -922,7 +1018,7 @@ export default function AdminDashboard() {
   // do: the bulk bar in <main> has no message area of its own.
   async function onBulkDelete() {
     const ids = selectedVisibleIds
-    if (ids.length === 0) return
+    if (ids.length === 0 || refuseWhileExporting(ids)) return
     if (!confirm(t('adminDash.bulkDeleteConfirm', { count: ids.length }))) return
     setBulkBusy(true)
     try {
@@ -935,12 +1031,10 @@ export default function AdminDashboard() {
         setSlides((prev) => prev.filter((sl) => !gone.has(sl.id)))
         alert(t('adminDash.listRefreshFailed'))
       }
+      // Keep only the failed (retryable) ids selected; drop deleted + gone.
+      setSelected(prev => withoutHandled(prev, ids, r.failed.map(f => f.slide_id)))
       if (r.failed.length > 0) {
-        // Keep only the failed (retryable) ids selected; drop deleted + gone.
-        setSelected(new Set(r.failed.map(f => f.slide_id)))
         alert(withErrorDetail(t('adminDash.bulkDeleteFailed', { count: r.failed.length }), r.failed[0]?.error))
-      } else {
-        clearSelection()
       }
     } catch (err) {
       alert(failureMessage(t('adminDash.bulkDeleteFailed', { count: ids.length }), err, t))
@@ -998,6 +1092,9 @@ export default function AdminDashboard() {
       // Unpublish cascades tours to draft server-side; the id-set effect won't
       // refetch them, so refresh explicitly.
       const toursRefreshed = await refreshAfterCommit(() => refreshAllTours(), 'bulk publish (tours)')
+      if (!toursRefreshed && !publish) {
+        for (const x of r.results) if (x.ok && x.cascaded_tours > 0) markToursDrafted(x.slide_id)
+      }
       if (!slidesRefreshed || !toursRefreshed) alert(t('adminDash.listRefreshFailed'))
       const skipped = r.results.filter(x => x.error === 'missing_fields').length
       const missingWsi = r.results.filter(x => x.error === 'missing_wsi').length
@@ -1006,8 +1103,10 @@ export default function AdminDashboard() {
       if (skipped > 0) notes.push(t('adminDash.bulkPublishSkipped', { count: skipped }))
       if (missingWsi > 0) notes.push(t('adminDash.bulkPublishSkippedMissingWsi', { count: missingWsi }))
       if (otherFailed > 0) notes.push(t('adminDash.bulkPublishPartialFailed', { count: otherFailed }))
+      // The skipped and failed ones stay selected, so they can be found, fixed
+      // and tried again.
+      setSelected(prev => withoutHandled(prev, ids, r.results.filter(x => !x.ok && x.error !== 'not_found').map(x => x.slide_id)))
       if (notes.length > 0) alert(notes.join('\n'))
-      clearSelection()
     } catch (err) {
       alert(failureMessage(t('adminDash.bulkPublishFailed'), err, t))
     } finally {
@@ -1022,11 +1121,17 @@ export default function AdminDashboard() {
     try {
       await adminBulkSlideAttributes(ids, key, values, mode)
       if (!(await refreshAfterCommit(() => refreshSlides(), 'bulk category'))) {
+        // The slide editor saves a slide's whole attributes back, so the
+        // listed ones must carry the change.
+        const changed = new Set(ids)
+        setSlides(prev => prev.map(s => (changed.has(s.id)
+          ? { ...s, attributes: withAttributeDelta(s.attributes, key, values, mode) }
+          : s)))
         alert(t('adminDash.listRefreshFailed'))
       }
       bumpMetaRefresh()
       setBulkCategoryOpen(false)
-      clearSelection()
+      setSelected(prev => withoutHandled(prev, ids, []))
     } catch (err) {
       alert(failureMessage(t('adminDash.bulkCategoryFailed'), err, t))
     } finally {
@@ -1034,18 +1139,6 @@ export default function AdminDashboard() {
     }
   }
 
-  // A tour bulk action's tours leave the selection, except `keep` (the ones
-  // a retry can fix). A selected tour the action didn't cover (its slide is
-  // filtered out right now) stays selected, and one unticked while the
-  // request was in flight stays unticked.
-  function deselectToursAfterBulk(sent: number[], keep: number[]) {
-    const kept = new Set(keep)
-    setSelectedTours(prev => {
-      const next = new Set(prev)
-      for (const id of sent) if (!kept.has(id)) next.delete(id)
-      return next
-    })
-  }
 
   // After a tour bulk action: reload the tours (the results carry revisions,
   // and a conflict means the listed copy is stale), keep the tours that
@@ -1080,10 +1173,11 @@ export default function AdminDashboard() {
     // slide gets published first, or one a server error failed; not a gone
     // tour or a value no longer offered.
     const retryable = new Set(['conflict', 'parent_draft', 'failed'])
-    deselectToursAfterBulk(
+    setSelectedTours(prev => withoutHandled(
+      prev,
       selectedVisibleTours.map(tour => tour.id),
       results.filter(r => !r.ok && retryable.has(r.error ?? '')).map(r => r.tour_id),
-    )
+    ))
     if (notes.length > 0) alert(notes.join('\n'))
   }
 
@@ -1154,7 +1248,7 @@ export default function AdminDashboard() {
         alert(t('adminDash.listRefreshFailed'))
       }
       // Keep only the failed (retryable) ids selected; drop deleted + gone.
-      deselectToursAfterBulk(ids, r.failed.map(f => f.tour_id))
+      setSelectedTours(prev => withoutHandled(prev, ids, r.failed.map(f => f.tour_id)))
       if (r.failed.length > 0) {
         alert(t('adminDash.bulkTourDeleteFailed', { count: r.failed.length }))
       }
@@ -1211,10 +1305,10 @@ export default function AdminDashboard() {
                 {canSeeServer && (
                   <LinkButton {...headerLink('/admin/performance')} size="sm" variant="secondary">{t('adminDash.tabPerformance')}</LinkButton>
                 )}
-                {role === 'admin' && (
+                {isAdmin && (
                   <LinkButton {...headerLink('/admin/history')} size="sm" variant="secondary">{t('adminDash.tabHistory')}</LinkButton>
                 )}
-                {role === 'admin' && (
+                {isAdmin && (
                   <LinkButton {...headerLink('/admin/logs')} size="sm" variant="secondary">{t('adminDash.tabLogs')}</LinkButton>
                 )}
                 <LinkButton
@@ -1261,15 +1355,20 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </div>
-            <button
-              onClick={onLogout}
-              disabled={uploadRunning}
-              title={uploadRunning ? t('adminDash.lockedDuringUpload') : undefined}
-              style={{ flexShrink: 0, marginTop: 2, opacity: lockedOpacity, cursor: uploadRunning ? 'not-allowed' : undefined }}
-            >{t('admin.logout')}</button>
+            <div style={{ flexShrink: 0, marginTop: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
+              <button
+                onClick={onLogout}
+                disabled={uploadRunning}
+                title={uploadRunning ? t('adminDash.lockedDuringUpload') : undefined}
+                style={{ opacity: lockedOpacity, cursor: uploadRunning ? 'not-allowed' : undefined }}
+              >{t('admin.logout')}</button>
+              <LanguageSwitcher />
+            </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 0, marginTop: 16, borderBottom: '1px solid var(--color-border)' }}>
+          {/* Tabs that don't fit go to a second row whole: a label never
+              breaks, and none is out of sight. */}
+          <div className={styles.tabs}>
             {tabs.map(tab => {
               // While an upload is running, lock every tab except the active
               // one (always 'upload' in that state) so the operator can't
@@ -1282,7 +1381,8 @@ export default function AdminDashboard() {
                   disabled={locked}
                   title={locked ? t('adminDash.tabLockedDuringUpload') : undefined}
                   style={{
-                    padding: '6px 16px',
+                    padding: '6px 9px',
+                    whiteSpace: 'nowrap',
                     fontSize: 12,
                     fontWeight: activeTab === tab ? 700 : 400,
                     background: 'none',
@@ -1324,6 +1424,8 @@ export default function AdminDashboard() {
               countsRefreshSignal={metaRefreshSignal}
               displayLoadError={vsLoadError}
               onRetryDisplayLoad={() => { loadViewerSettings() }}
+              canEditDisplaySettings={isAdmin}
+              onDisplayDirtyChange={setDisplayDirty}
             />
           )}
           {activeTab === 'settings' && (
@@ -1333,6 +1435,7 @@ export default function AdminDashboard() {
               onSavedOverlays={setSavedOverlays}
               loadError={vsLoadError}
               onRetryLoad={() => { loadViewerSettings() }}
+              onDirtyChange={setSettingsDirty}
               onSeasonalDirtyChange={setSeasonalDirty}
               leaveRef={tabLeaveRef}
             />
@@ -1359,9 +1462,10 @@ export default function AdminDashboard() {
         inert={lockInert}
         style={{ padding: '0 12px 12px', overflow: 'auto', opacity: lockedOpacity }}
       >
-        {edit && isManagerOrAboveFromToken() && (
+        {edit && canManage && (
           <SlideEditModal
             slide={edit}
+            canDownloadWsi={isAdmin}
             metaOptions={metaOptions}
             customMetaKeys={customMetaKeys}
             globalOverlays={savedOverlays}
@@ -1451,7 +1555,7 @@ export default function AdminDashboard() {
             extension (matching the header) keep cards from showing through as
             they scroll underneath; the wrapper owns the bottom gap so nothing
             peeks through a transparent margin while pinned. */}
-        {(selectedVisible.length > 0 || selectedVisibleTours.length > 0) && (
+        {(selectedVisible.length > 0 || selectedVisibleTours.length > 0 || bulkExport.exporting || bulkExportErr) && (
           <div style={{
             position: 'sticky',
             top: slideHeaderHeight + filterPanelHeight,
@@ -1461,25 +1565,33 @@ export default function AdminDashboard() {
             marginRight: -12,
             padding: '0 12px 10px',
           }}>
-            {/* The slides' export error belongs with the slide bar; with only
-                tours selected it would be a stale message above theirs. */}
-            {bulkExportErr && selectedVisible.length > 0 && (
-              <div role="alert" style={{ marginBottom: 6, fontSize: 'var(--font-size-sm)', color: 'var(--color-danger-fg)' }}>
-                {bulkExportErr}
+            {bulkExportErr && (
+              <div role="alert" style={{ ...NOTICE, marginBottom: 6 }}>
+                <span>{bulkExportErr}</span>
+                <button type="button" onClick={() => setBulkExportErr('')} style={{ fontSize: 12 }}>{t('adminDash.dismiss')}</button>
               </div>
+            )}
+            {/* The slide bar shows a running export's progress itself. */}
+            {bulkExport.exporting && selectedVisible.length === 0 && (
+              <PhaseStatus
+                text={`${t('adminDash.exportRunning')} ${transferProgressText(t, bulkExport.progress) ?? ''}`.trim()}
+                phase={bulkExport.progress?.phase ?? ''}
+                style={{ marginBottom: 6, fontSize: 'var(--font-size-sm)', color: 'var(--color-text-subtle)' }}
+              />
             )}
             {selectedVisible.length > 0 && (
             <BulkActionBar
               selectedCount={selectedVisible.length}
               totalVisible={visibleSlides.length}
               allVisibleSelected={allVisibleSelected}
-              canManage={isManagerOrAboveFromToken()}
-              canExport={isAdminFromToken()}
+              canManage={canManage}
+              canExport={isAdmin}
               busy={bulkBusy || rowRequest.busy}
               exportBusy={bulkExport.exporting}
               exportProgress={transferProgressText(t, bulkExport.progress)}
               exportPhase={bulkExport.progress?.phase ?? null}
               onSelectAll={selectAllVisible}
+              onDeselectAll={deselectVisible}
               onClear={clearSelection}
               onBulkPublish={onBulkPublish}
               onBulkDelete={onBulkDelete}
@@ -1495,6 +1607,7 @@ export default function AdminDashboard() {
                   allVisibleSelected={allVisibleToursSelected}
                   busy={bulkBusy || rowRequest.busy}
                   onSelectAll={selectAllVisibleTours}
+                  onDeselectAll={deselectVisibleTours}
                   onClear={clearTourSelection}
                   onVisibility={onBulkTourVisibility}
                   onOpenCategory={() => setTourCategoryOpen(true)}
@@ -1505,12 +1618,18 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        {slidesLoadFailed && (
+          <LoadFailure text={t('adminDash.slidesLoadFailed')} onRetry={() => { loadSlides() }} />
+        )}
+        {metaOptionsLoadFailed && (
+          <LoadFailure text={t('adminDash.metaOptionsLoadFailed')} onRetry={() => { loadMetadataOptions() }} />
+        )}
         {toursLoadFailed && slides.length > 0 && (
-          <div role="alert" style={{ marginBottom: 8, fontSize: 'var(--font-size-sm)', color: 'var(--color-danger-fg)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span>{t('adminDash.toursLoadFailed')}</span>
-            <button type="button" onClick={() => setToursReloadKey((k) => k + 1)} style={{ fontSize: 12 }}>
-              {t('adminDash.retry')}
-            </button>
+          <LoadFailure text={t('adminDash.toursLoadFailed')} onRetry={() => setToursReloadKey((k) => k + 1)} />
+        )}
+        {!slidesLoaded && !slidesLoadFailed && (
+          <div style={{ padding: '32px 12px', textAlign: 'center', color: 'var(--color-text-subtle)', fontSize: 'var(--font-size-sm)' }}>
+            {t('adminDash.loading')}
           </div>
         )}
 
@@ -1518,15 +1637,16 @@ export default function AdminDashboard() {
             click and then clears it, so a slide ticked meanwhile would be
             unticked unseen, and a row action would race its refresh. Also
             while a row's own request is out (see rowRequest). */}
-        <div inert={bulkBusy || rowRequest.busy ? '' : undefined}>
+        {slidesLoaded && <div inert={bulkBusy || rowRequest.busy ? '' : undefined}>
           <SlideList
+            canManage={canManage}
             slides={visibleSlides}
             slideTours={slideTours}
             selected={selected}
             onToggleSelect={toggleSelect}
             selectedTours={selectedTours}
             onToggleSelectTour={toggleSelectTour}
-            onOpenEdit={setEdit}
+            onOpenEdit={onOpenEdit}
             onDeleteSlide={onDeleteSlide}
             onCreateTour={onCreateTour}
             onDuplicateTour={onDuplicateTour}
@@ -1536,10 +1656,10 @@ export default function AdminDashboard() {
             onConfirmUnpublish={confirmSlideUnpublish}
             onToursDrafted={markToursDrafted}
           />
-        </div>
+        </div>}
       </main>
 
-      {bulkCategoryOpen && isManagerOrAboveFromToken() && (
+      {bulkCategoryOpen && canManage && (
         <BulkCategoryModal
           target="slides"
           items={selectedVisible}
@@ -1564,6 +1684,21 @@ export default function AdminDashboard() {
       )}
 
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
+    </div>
+  )
+}
+
+const NOTICE: React.CSSProperties = {
+  fontSize: 'var(--font-size-sm)', color: 'var(--color-danger-fg)',
+  display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+}
+
+function LoadFailure({ text, onRetry }: { text: string; onRetry: () => void }) {
+  const { t } = useI18n()
+  return (
+    <div role="alert" style={{ ...NOTICE, marginBottom: 8 }}>
+      <span>{text}</span>
+      <button type="button" onClick={onRetry} style={{ fontSize: 12 }}>{t('adminDash.retry')}</button>
     </div>
   )
 }
