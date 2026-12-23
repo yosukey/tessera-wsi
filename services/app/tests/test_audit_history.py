@@ -387,6 +387,24 @@ def _upgrade_rows(db):
     ]
 
 
+@pytest.fixture
+def app_version_restored(db_session):
+    """Put the shared database's app_version back as it was. Left behind
+    without a schema_version, it makes every later boot refuse the database
+    as a pre-release one."""
+    before = app_meta.get(db_session, KEY_APP_VERSION)
+    yield
+    db_session.expire_all()
+    if before is not None:
+        set_value(db_session, KEY_APP_VERSION, before)
+    else:
+        row = db_session.get(app_meta.AppMeta, KEY_APP_VERSION)
+        if row is not None:
+            db_session.delete(row)
+    db_session.commit()
+
+
+@pytest.mark.usefixtures("app_version_restored")
 def test_bootstrap_records_version_upgrade_once(db_session):
     set_value(db_session, KEY_APP_VERSION, "0.0.1")
     db_session.commit()
@@ -406,6 +424,7 @@ def test_bootstrap_records_version_upgrade_once(db_session):
     assert len(_upgrade_rows(db_session)) == 1
 
 
+@pytest.mark.usefixtures("app_version_restored")
 def test_bootstrap_fresh_install_records_no_upgrade(db_session):
     # Simulate a fresh DB: no recorded version at all.
     row = db_session.get(app_meta.AppMeta, KEY_APP_VERSION)
