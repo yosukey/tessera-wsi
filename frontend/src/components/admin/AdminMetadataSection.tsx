@@ -11,11 +11,10 @@ import {
   adminGetMetadataCounts,
   adminRenameMetadataOption,
   adminUpdateMetadataDisplaySettings,
-  isAdminFromToken,
 } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { metaFieldLabel } from '../../lib/metaLabel'
-import { BASE_KEYS, META_DISPLAY_KEYS, CTRL_CHAR_RE } from '../../lib/admin/validation'
+import { BASE_KEYS, META_DISPLAY_KEYS, CTRL_CHAR_RE, charCount } from '../../lib/admin/validation'
 import { apiErrorMessage } from '../../lib/admin/apiError'
 import { logger } from '../../lib/logger'
 import { useInFlight, useInFlightKey } from '../../hooks/useInFlight'
@@ -63,6 +62,11 @@ interface Props {
   // they stay locked, so say so here and offer it again.
   displayLoadError?: boolean
   onRetryDisplayLoad?: () => void
+  // The display lists are admin-only settings.
+  canEditDisplaySettings: boolean
+  // Whether the display lists have unsaved edits. They live in the parent, so
+  // the last report stands while the section is unmounted.
+  onDisplayDirtyChange?: (dirty: boolean) => void
 }
 
 // The counts endpoint lists only the keys / values some slide carries, so once
@@ -84,9 +88,9 @@ export default function AdminMetadataSection({
   countsRefreshSignal,
   displayLoadError = false,
   onRetryDisplayLoad,
+  canEditDisplaySettings, onDisplayDirtyChange,
 }: Props) {
   const { t } = useI18n()
-  const canEditDisplaySettings = isAdminFromToken()
   const [metaMsg, setMetaMsg] = useState('')
   const [mdSaving, setMdSaving] = useState(false)
   const [mdMsg, setMdMsg] = useState('')
@@ -216,7 +220,7 @@ export default function AdminMetadataSection({
 
   function onAddMetaOption(key: string) {
     const value = (metaNewValue[key] || '').trim()
-    if (!value) return
+    if (!value || renameBusy) return
     return addRequest.run(key, async () => {
       setMetaMsg('')
       try {
@@ -277,7 +281,7 @@ export default function AdminMetadataSection({
   }
 
   function onRenameValue(key: string, oldValue: string) {
-    if (renameBusy || deleteBusy) return
+    if (renameBusy || deleteBusy || metaAddBusyKey !== null) return
     const newValue = editingValueText.trim()
     if (!newValue || newValue === oldValue) { cancelRenameValue(); return }
     return renameRequest.run(() => renameValue(key, oldValue, newValue))
@@ -308,7 +312,7 @@ export default function AdminMetadataSection({
     if (!key || deleteBusy) return
     if (BASE_KEYS.has(key)) { setMetaMsg(t('adminDash.metaBaseKeyReserved')); return }
     if (/[,:]/.test(key)) { setMetaMsg(t('adminDash.validationAttrKeyInvalidChars', { key })); return }
-    if (key.length > 128) { setMetaMsg(t('adminDash.validationAttrKeyMaxLen', { key: key.slice(0, 30), max: 128 })); return }
+    if (charCount(key) > 128) { setMetaMsg(t('adminDash.validationAttrKeyMaxLen', { key: key.slice(0, 30), max: 128 })); return }
     if (CTRL_CHAR_RE.test(key)) { setMetaMsg(t('adminDash.validationAttrKeyCtrlChar', { key: key.slice(0, 30) })); return }
     setMetaOptions((s) => (s[key] ? s : { ...s, [key]: [] }))
     setPendingKeys((ks) => (ks.includes(key) ? ks : [...ks, key]))
@@ -367,6 +371,10 @@ export default function AdminMetadataSection({
   const effFilter = validKeys ? vsIndexFilterAttrs.filter(k => validKeys.has(k)) : vsIndexFilterAttrs
   const mdCurrentSnapshot = snapshotDisplay(effExtra, effCard, effFilter)
   const mdIsDirty = !!mdSavedSnapshot && mdCurrentSnapshot !== mdSavedSnapshot
+  // Compared before the orphan cleanup: a key left over from a deleted category
+  // is worth a save, but nothing the admin would lose by leaving.
+  const mdEdited = !!mdSavedSnapshot && snapshotDisplay(vsExtraAttrs, vsIndexCardAttrs, vsIndexFilterAttrs) !== mdSavedSnapshot
+  useEffect(() => { onDisplayDirtyChange?.(mdEdited) }, [onDisplayDirtyChange, mdEdited])
   const orphans = validKeys
     ? Array.from(new Set([
         ...vsExtraAttrs.filter(k => !validKeys.has(k)),
@@ -522,7 +530,7 @@ export default function AdminMetadataSection({
                             type="button"
                             aria-label={t('adminDash.metaRenameConfirm')}
                             title={t('adminDash.metaRenameConfirm')}
-                            disabled={renameBusy || deleteBusy}
+                            disabled={renameBusy || deleteBusy || metaAddBusyKey !== null}
                             onClick={() => onRenameValue(key, v)}
                             style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-brand-600)', padding: 0, fontSize: 13 }}
                           >✓</button>
@@ -605,7 +613,7 @@ export default function AdminMetadataSection({
                   {isPending ? t('adminDash.metaCategoryNeedsValue') : t('adminDash.metaNoValues')}
                 </div>
               )}
-              <LockFieldset locked={metaAddBusyKey !== null || deleteBusy} style={{ display: 'flex', gap: 6 }}>
+              <LockFieldset locked={metaAddBusyKey !== null || deleteBusy || renameBusy} style={{ display: 'flex', gap: 6 }}>
                 <input
                   value={metaNewValue[key] || ''}
                   onChange={(e) => setMetaNewValue((s) => ({ ...s, [key]: e.target.value }))}

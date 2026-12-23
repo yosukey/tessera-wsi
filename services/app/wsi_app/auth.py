@@ -7,6 +7,7 @@ from passlib.exc import UnknownHashError
 from passlib.hash import pbkdf2_sha256
 from fastapi import HTTPException, Depends, Request
 from sqlalchemy.orm import Session
+from .admin_helpers import api_error
 from .db import get_db
 from .models import RolePermissions, User
 from .config import env_bool, env_int
@@ -138,15 +139,9 @@ def validate_password_strength(pw: str) -> None:
     """
     n = len(pw or "")
     if n < MIN_PASSWORD_LEN:
-        raise HTTPException(
-            status_code=422,
-            detail=f"password: at least {MIN_PASSWORD_LEN} characters",
-        )
+        raise api_error(422, "adminUsers.err.passwordTooShort", min=MIN_PASSWORD_LEN)
     if n > MAX_PASSWORD_LEN:
-        raise HTTPException(
-            status_code=422,
-            detail=f"password: at most {MAX_PASSWORD_LEN} characters",
-        )
+        raise api_error(422, "adminUsers.err.passwordTooLong", max=MAX_PASSWORD_LEN)
 
 
 def hash_password(pw: str) -> str:
@@ -174,10 +169,13 @@ def verify_password(pw: str, pw_hash: str) -> bool:
     by the missing rounds, so the failure takes as long as one for an unknown
     username (dummy_verify_password) or for an already-upgraded account.
     Without that, the response time alone would tell which usernames exist: ~20
-    ms against ~200 ms."""
+    ms against ~200 ms. For the same reason a check that cannot be made (a
+    hash damaged by a hand-edited database, a password longer than passlib
+    takes) costs exactly what it costs for an unknown username."""
     try:
         ok = pwd_context.verify(pw or "", pw_hash)
     except (UnknownHashError, ValueError):
+        dummy_verify_password(pw)
         return False
     if not ok:
         rounds = hash_rounds(pw_hash)
@@ -452,12 +450,17 @@ def _create_download_token(purpose: str, user: User, **claims) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 
 
-def _decode_download_token(token: str, purpose: str, db: Session) -> Optional[dict]:
-    """Verify signature, expiry, purpose, and the minting user's live state.
+def _download_token_user(
+    token: str, purpose: str, id_claim: str, expect_id, db: Session
+) -> Optional[User]:
+    """The admin who minted ``token``, or None if it is unusable: a bad
+    signature, expired, for another purpose or id, or minted by an account
+    that is no longer an active admin at the same token_version.
 
-    Returns the payload, or None if the token is unusable for any reason.
-    Fails closed on a token with no ``uid`` claim: it cannot be checked
-    against a live user, so it is treated as malformed.
+    The role is re-read like the Bearer path's: nothing in the app changes
+    one, but a restored or hand-edited database can. Fails closed on a token
+    with no ``uid`` claim: it cannot be checked against a live user, so it is
+    treated as malformed.
     """
     try:
         payload = jwt.decode(
@@ -468,18 +471,18 @@ def _decode_download_token(token: str, purpose: str, db: Session) -> Optional[di
         )
     except jwt.PyJWTError:
         return None
-    if payload.get("purpose") != purpose:
+    if payload.get("purpose") != purpose or payload.get(id_claim) != expect_id:
         return None
     try:
         uid = int(payload["uid"])
     except (KeyError, TypeError, ValueError):
         return None
     user = db.get(User, uid)
-    if not user or not user.is_active:
+    if not user or not user.is_active or user.role != ROLE_ADMIN:
         return None
     if not _token_version_matches(payload, user):
         return None
-    return payload
+    return user
 
 
 def create_backup_download_token(backup_id: str, user: User) -> str:
@@ -487,10 +490,9 @@ def create_backup_download_token(backup_id: str, user: User) -> str:
     return _create_download_token("backup_download", user, backup_id=backup_id)
 
 
-def decode_backup_download_token(token: str, expect_backup_id: str, db: Session) -> bool:
-    """Verify a backup-download token. Returns True iff valid for this id."""
-    payload = _decode_download_token(token, "backup_download", db)
-    return bool(payload) and payload.get("backup_id") == expect_backup_id
+def backup_download_token_user(token: str, expect_backup_id: str, db: Session) -> Optional[User]:
+    """The admin who minted a backup-download token valid for this id, or None."""
+    return _download_token_user(token, "backup_download", "backup_id", expect_backup_id, db)
 
 
 def create_export_download_token(export_id: str, user: User) -> str:
@@ -498,19 +500,9 @@ def create_export_download_token(export_id: str, user: User) -> str:
     return _create_download_token("slide_export_download", user, export_id=export_id)
 
 
-def decode_export_download_token(token: str, expect_export_id: str, db: Session) -> bool:
-    """Verify a slide-export-download token. Returns True iff valid for this id."""
-    return export_download_token_user(token, expect_export_id, db) is not None
-
-
 def export_download_token_user(token: str, expect_export_id: str, db: Session) -> Optional[User]:
-    """The (live, active) user who minted a slide-export-download token valid
-    for this export id, or None — so the download can be audited against
-    them rather than as an anonymous token use."""
-    payload = _decode_download_token(token, "slide_export_download", db)
-    if not payload or payload.get("export_id") != expect_export_id:
-        return None
-    return db.get(User, int(payload["uid"]))
+    """The admin who minted a slide-export-download token valid for this id, or None."""
+    return _download_token_user(token, "slide_export_download", "export_id", expect_export_id, db)
 
 
 def create_slide_download_token(slide_id: int, user: User) -> str:
@@ -518,10 +510,9 @@ def create_slide_download_token(slide_id: int, user: User) -> str:
     return _create_download_token("slide_download", user, slide_id=int(slide_id))
 
 
-def decode_slide_download_token(token: str, expect_slide_id: int, db: Session) -> bool:
-    """Verify a slide-download token. Returns True iff valid for this slide."""
-    payload = _decode_download_token(token, "slide_download", db)
-    return bool(payload) and payload.get("slide_id") == int(expect_slide_id)
+def slide_download_token_user(token: str, expect_slide_id: int, db: Session) -> Optional[User]:
+    """The admin who minted a slide-download token valid for this slide, or None."""
+    return _download_token_user(token, "slide_download", "slide_id", int(expect_slide_id), db)
 
 
 def bearer_token(authorization_header: str) -> Optional[str]:
@@ -549,6 +540,9 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
         # token revoked by a token_version bump — all of which must read as
         # "not authenticated" to the client.
         raise HTTPException(status_code=401, detail="Invalid token")
+    # Kept off the mapped columns, so a commit does not expire it: see
+    # admin_helpers.audit.
+    user.signed_in_as = (user.id, user.username, user.role)
     return user
 
 

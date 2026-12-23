@@ -10,7 +10,7 @@ import {
 } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { apiErrorMessage } from '../../lib/admin/apiError'
-import { MAX_IP_RULES, firstMatchingIpRule, rulesAllowIp } from '../../lib/admin/ipFilter'
+import { MAX_IP_RULES, firstMatchingIpRule, ipRuleKey, rulesAllowIp } from '../../lib/admin/ipFilter'
 import { logger } from '../../lib/logger'
 import { useInFlight } from '../../hooks/useInFlight'
 import { LockFieldset } from '../ui'
@@ -24,72 +24,8 @@ import {
   UnsavedChangesChip,
 } from './networkAuthUi'
 
-// Mirrors the backend's IpRuleIn.ip canonicalization in services/app/wsi_app/schemas.py
-// so the front-end's duplicate check considers `192.168.1.1` and
-// `192.168.001.001/32` to be the same rule. For IPv4 CIDRs the host bits
-// are also masked off so `192.168.1.5/24` collapses to `192.168.1.0/24`,
-// matching `ipaddress.ip_network(strict=False)` server-side. IPv6 is only
-// lowercased — full IPv6 canonicalization is non-trivial and the server
-// dedupes anyway. Falls back to a trimmed string when the input isn't a
-// valid IP / CIDR; the server still does the authoritative validation.
-function canonicalIpRuleKey(raw: string): string {
-  const v = raw.trim()
-  if (!v) return ''
-  try {
-    if (v.includes('/')) {
-      const [addr, maskStr] = v.split('/', 2)
-      const prefix = parseInt(maskStr, 10)
-      if (addr.includes(':')) {
-        return `${addr.toLowerCase()}/${prefix}`
-      }
-      return `${ipv4NetworkAddr(addr, prefix)}/${prefix}`
-    }
-    // A bare address is equivalent to its host route, so canonicalize to the
-    // /32 (IPv4) or /128 (IPv6) form — matching ip_network(strict=False)
-    // server-side — so "192.168.1.1" and "192.168.1.1/32" dedupe together.
-    // Without this the Add-rule duplicate check lets both forms through and
-    // the server silently drops one on save.
-    const bare = normalizeAddr(v)
-    return bare.includes(':') ? `${bare}/128` : `${bare}/32`
-  } catch {
-    return v.toLowerCase()
-  }
-}
-
 // The server's 422 code for a save its self-lockout guard refuses.
 const IP_LOCKOUT_ERROR_CODE = 'adminDash.apiErr.ipFilterSelfLockout'
-
-function normalizeAddr(addr: string): string {
-  if (addr.includes(':')) return addr.toLowerCase()
-  // IPv4: drop leading zeros from each octet so 192.168.001.001 == 192.168.1.1.
-  return addr
-    .split('.')
-    .map((o) => String(parseInt(o, 10)))
-    .join('.')
-}
-
-// Mask host bits off so 192.168.1.5/24 normalizes to 192.168.1.0/24,
-// matching the backend's ipaddress.ip_network(strict=False). Uses
-// arithmetic rather than 32-bit bitwise ops to avoid the sign-bit
-// surprises of JS `&`/`>>>` on values >= 2**31.
-function ipv4NetworkAddr(addr: string, prefix: number): string {
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
-    throw new Error('invalid prefix')
-  }
-  const parts = addr.split('.').map((o) => parseInt(o, 10))
-  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
-    throw new Error('invalid ipv4')
-  }
-  const intAddr = parts[0] * 0x1000000 + parts[1] * 0x10000 + parts[2] * 0x100 + parts[3]
-  const hostBits = 32 - prefix
-  const block = Math.pow(2, hostBits)
-  const netInt = Math.floor(intAddr / block) * block
-  const a = Math.floor(netInt / 0x1000000) % 256
-  const b = Math.floor(netInt / 0x10000) % 256
-  const c = Math.floor(netInt / 0x100) % 256
-  const d = netInt % 256
-  return `${a}.${b}.${c}.${d}`
-}
 
 // JSON snapshot of the network-settings fields the Save button persists.
 // mdns_active / analytics_hash_salt_available are derived server-side and
@@ -222,7 +158,7 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
 
           {netSettings.ip_filter_enabled && (
             <>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 12 }}>
+              <label style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 12 }}>
                 <span style={{ color: 'var(--color-text-muted)', flexShrink: 0 }}>{t('adminDash.defaultUnmatched')}</span>
                 <select
                   value={netSettings.ip_filter_default}
@@ -326,6 +262,7 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
                     value={newRuleNote}
                     onChange={(e) => setNewRuleNote(e.target.value)}
                     placeholder={t('adminDash.placeholderNote')}
+                    maxLength={120}
                     style={{ fontSize: 12, width: '100%', boxSizing: 'border-box' }}
                   />
                 </label>
@@ -334,25 +271,8 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
                   onClick={() => {
                     const ip = newRuleIp.trim()
                     if (!ip) return
-                    // Cheap front-end sanity check. The server still does
-                    // proper parsing; this just catches obvious typos so the
-                    // operator gets feedback before the round-trip Save.
-                    // Pattern accepts dotted-IPv4 (a.b.c.d) and IPv6 hex
-                    // groups, each optionally followed by /N; IPv4 octets must
-                    // be 0-255 with a prefix <= 32, IPv6 prefixes <= 128.
-                    const ipv4InRange = (() => {
-                      try {
-                        const [a, m] = ip.split('/', 2)
-                        ipv4NetworkAddr(a, m === undefined ? 32 : Number(m))
-                        return true
-                      } catch {
-                        return false
-                      }
-                    })()
-                    const looksLikeIpv4 = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(ip) && ipv4InRange
-                    const looksLikeIpv6 = /^[0-9a-fA-F:]+(\/\d{1,3})?$/.test(ip) && ip.includes(':')
-                      && (!ip.includes('/') || Number(ip.split('/')[1]) <= 128)
-                    if (!looksLikeIpv4 && !looksLikeIpv6) {
+                    const newKey = ipRuleKey(ip)
+                    if (newKey === null) {
                       setNewRuleErr(t('adminDash.ipRuleInvalid'))
                       return
                     }
@@ -360,8 +280,7 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
                       setNewRuleErr(t('adminDash.ipRuleLimit', { n: MAX_IP_RULES }))
                       return
                     }
-                    const newKey = canonicalIpRuleKey(ip)
-                    if ((netSettings.ip_rules || []).some((r) => canonicalIpRuleKey(r.ip) === newKey)) {
+                    if ((netSettings.ip_rules || []).some((r) => ipRuleKey(r.ip) === newKey)) {
                       setNewRuleErr(t('adminDash.ipRuleDuplicate'))
                       return
                     }
@@ -449,7 +368,7 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
               onChange={(e) => setNetSettings((s) => s && { ...s, ga_measurement_id: e.target.value.toUpperCase() })}
               placeholder={t('adminDash.gaPlaceholder')}
               maxLength={64}
-              style={{ fontFamily: 'monospace', fontSize: 13, width: 180 }}
+              style={{ fontFamily: 'monospace', fontSize: 13, width: '100%', maxWidth: 180, minWidth: 0 }}
             />
           </label>
           {netSettings.ga_measurement_id && !/^G-[A-Z0-9]{4,32}$/.test(netSettings.ga_measurement_id.trim()) && (
@@ -637,11 +556,10 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
               }
               setNetSettings(saved)
               setNetSavedSnapshot(networkSnapshot(saved))
-              // Server-side canonical dedupe in admin_settings.py can drop
-              // host-bit-equivalent IPv6 CIDRs that the client-side string
-              // dedupe (intentionally IPv4-only) missed. Surface the
-              // discrepancy so a rule disappearing from the list isn't
-              // mysterious.
+              // The server drops duplicate rules. The Add row refuses them
+              // too, but a stored list (from a restore) can hold some:
+              // surface the discrepancy so a rule disappearing from the list
+              // isn't mysterious.
               const dropped = sentRuleCount - res.ip_rules.length
               if (!res.mdns_ok && res.mdns_msg) {
                 setNetMsg(t('adminDash.networkSavedMdns', { msg: res.mdns_msg }))

@@ -15,6 +15,7 @@ type Props = {
   allVisibleSelected: boolean
   busy: boolean
   onSelectAll: () => void
+  onDeselectAll: () => void
   onClear: () => void
   onVisibility: (target: Visibility) => void
   onOpenCategory: () => void
@@ -23,7 +24,7 @@ type Props = {
 
 export default function TourBulkActionBar({
   selectedCount, totalVisible, allVisibleSelected, busy,
-  onSelectAll, onClear, onVisibility, onOpenCategory, onDelete,
+  onSelectAll, onDeselectAll, onClear, onVisibility, onOpenCategory, onDelete,
 }: Props) {
   const { t } = useI18n()
   const visLabels: Record<Visibility, string> = {
@@ -40,6 +41,7 @@ export default function TourBulkActionBar({
       selectedLabel={selectedLabel}
       busy={busy}
       onSelectAll={onSelectAll}
+      onDeselectAll={onDeselectAll}
       onClear={onClear}
       ariaLabel={selectedLabel}
     >

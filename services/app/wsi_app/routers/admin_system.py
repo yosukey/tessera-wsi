@@ -1300,7 +1300,7 @@ def admin_stats(admin: User = Depends(require_server_access), db: Session = Depe
             "total":             total_slides,
             "total_file_bytes":  total_file_bytes,
             "avg_file_bytes":    avg_file_bytes,
-            "largest_file_bytes": largest.file_size_bytes if largest else 0,
+            "largest_file_bytes": (largest.file_size_bytes or 0) if largest else 0,
             "largest_file_name":  largest.wsi_filename    if largest else "",
             "with_mpp":          with_mpp,
             "without_mpp":       total_slides - with_mpp,

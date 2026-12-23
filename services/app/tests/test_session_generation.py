@@ -241,10 +241,15 @@ def test_allowed_emails_change_bumps_generation(client, admin_headers, db_sessio
 
 
 @pytest.mark.parametrize(
-    "field", ["ldap_server_uri", "ldap_user_base_dn", "ldap_user_filter"]
+    ("field", "value"),
+    [
+        ("ldap_server_uri", "changed-value"),
+        ("ldap_user_base_dn", "changed-value"),
+        ("ldap_user_filter", "(mail={username})"),
+    ],
 )
 def test_ldap_scope_change_bumps_generation_in_ldap_mode(
-    client, admin_headers, db_session, field
+    client, admin_headers, db_session, field, value
 ):
     """Repointing LDAP can drop previously-admitted users, like a narrowed
     Google domain list, so it must invalidate outstanding cookies."""
@@ -253,7 +258,7 @@ def test_ldap_scope_change_bumps_generation_in_ldap_mode(
 
     r = client.patch(
         "/api/admin/auth/settings",
-        data={field: "changed-value"},
+        data={field: value},
         headers=admin_headers,
     )
     assert r.status_code == 200, r.text

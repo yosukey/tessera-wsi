@@ -58,6 +58,7 @@ export default function TourMetadataModal({ tour, slideAttributes, onSaved, onCo
   const { t } = useI18n()
   const [options, setOptions] = useState<MetadataOptions | null>(null)
   const [loadError, setLoadError] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
   const [selections, setSelections] = useState<Attrs>(() => ({ ...(tour.attributes || {}) }))
   // What `selections` is compared against for "unsaved changes": the tour's
   // attributes when opened, or as last saved.
@@ -75,6 +76,7 @@ export default function TourMetadataModal({ tour, slideAttributes, onSaved, onCo
 
   useEffect(() => {
     const ctrl = new AbortController()
+    setLoadError(false)
     adminListMetadataOptions({ signal: ctrl.signal })
       .then((r) => setOptions(r.options || {}))
       .catch((err) => {
@@ -83,7 +85,7 @@ export default function TourMetadataModal({ tour, slideAttributes, onSaved, onCo
         setLoadError(true)
       })
     return () => ctrl.abort()
-  }, [])
+  }, [reloadKey])
 
   function close() {
     // Not while a save is in flight: it would land after the dialog closed.
@@ -203,7 +205,12 @@ export default function TourMetadataModal({ tour, slideAttributes, onSaved, onCo
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-muted)' }}>
             {t('adminTour.metadataOwn')}
           </div>
-          {loadError && <div role="alert" style={{ fontSize: 12, color: 'var(--color-danger-fg)' }}>{t('adminTour.metadataLoadFailed')}</div>}
+          {loadError && (
+            <div role="alert" style={{ fontSize: 12, color: 'var(--color-danger-fg)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>{t('adminTour.metadataLoadFailed')}</span>
+              <button type="button" onClick={() => setReloadKey((k) => k + 1)}>{t('adminDash.retry')}</button>
+            </div>
+          )}
           {options !== null && (
             // Locked while a save is in flight: a successful save closes the
             // dialog, so a pick made meanwhile (not in the request) would be

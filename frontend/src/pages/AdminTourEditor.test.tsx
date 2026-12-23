@@ -118,6 +118,37 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+describe('AdminTourEditor load failure', () => {
+  it('offers the load again, and drops the offer once it has worked', async () => {
+    api.adminGetTour
+      .mockRejectedValueOnce(new Error('tour broke'))
+      .mockResolvedValue(detail(5, [step(1, 1)]))
+    mount()
+    expect(await screen.findByText('tour broke')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('1. Step 1')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull())
+    expect(screen.queryByText('tour broke')).toBeNull()
+  })
+})
+
+describe('AdminTourEditor title input', () => {
+  it('leaves the Enter that confirms an IME conversion to the IME', async () => {
+    api.adminGetTour.mockResolvedValue(detail(5, [step(1, 1)]))
+    mount()
+    await screen.findByText('1. Step 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+    const box = screen.getByDisplayValue('Tour')
+    fireEvent.change(box, { target: { value: '肝臓' } })
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 })
+    expect(api.adminUpdateTour).not.toHaveBeenCalled()
+    api.adminUpdateTour.mockReturnValue(new Promise(() => {}))
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(api.adminUpdateTour).toHaveBeenCalledWith(7, { title: '肝臓' }, 5))
+  })
+})
+
 describe('AdminTourEditor step add / duplicate and the tour revision', () => {
   // The new step reaches the list only through the reload. Until it does, the
   // editor must keep expecting the revision its list was loaded at, so the

@@ -284,10 +284,7 @@ export function isStaffTokenRejection(detail: string): boolean {
  */
 export function staffTokenRejected(): UnauthorizedError {
   if (typeof window !== 'undefined' && /^\/admin\/.+/.test(window.location.pathname)) {
-    try {
-      sessionStorage.removeItem(STORAGE_KEYS.adminToken)
-      localStorage.removeItem(STORAGE_KEYS.adminToken)
-    } catch { /* storage unavailable */ }
+    forgetStaffToken()
     // Once per page load - a screen firing several requests at once gets
     // several 401s - and replace() so Back does not return to the dead page
     // only to be sent here again.
@@ -301,6 +298,24 @@ export function staffTokenRejected(): UnauthorizedError {
     }
   }
   return new UnauthorizedError(401)
+}
+
+function forgetStaffToken() {
+  try {
+    sessionStorage.removeItem(STORAGE_KEYS.adminToken)
+    localStorage.removeItem(STORAGE_KEYS.adminToken)
+  } catch { /* storage unavailable */ }
+}
+
+/**
+ * The error for a 401 / 403 answer to a request whose caller leaves the page
+ * itself (through the router) once the session or the role is gone. Like
+ * staffTokenRejected it forgets a rejected staff token: left behind, the
+ * public pages would go on treating this tab as a signed-in member's.
+ */
+export async function accessLostError(r: Response): Promise<UnauthorizedError> {
+  if (r.status === 401 && isStaffTokenRejection(await parseApiError(r, ''))) forgetStaffToken()
+  return new UnauthorizedError(r.status)
 }
 
 /** Test hook: forget that a login redirect already started. */
@@ -615,6 +630,19 @@ export function buildQuery(params: Record<string, unknown>): string {
   }
   const s = sp.toString()
   return s ? `?${s}` : ''
+}
+
+// Sleep that also settles (rejecting with an AbortError) the moment the
+// supplied signal aborts, so a poll loop doesn't keep ticking for up to an
+// hour after the caller has gone away (e.g. an admin switched sidebar tabs
+// mid apply-poll and unmounted the section).
+export function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return }
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export type DownloadOptions = {

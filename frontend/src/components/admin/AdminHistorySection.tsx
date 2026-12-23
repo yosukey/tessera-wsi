@@ -9,6 +9,7 @@ import { Button, Input, Select } from '../ui'
 import { useI18n } from '../../lib/i18n'
 import { formatInServerTz, serverTzLabel } from '../../lib/admin/datetime'
 import { apiErrorMessageOr } from '../../lib/admin/apiError'
+import { roleLabel } from '../../lib/admin/permissions'
 import { formatBytes } from '../../lib/admin/validation'
 import { useCsvExport, usePagedReport, type PageQuery } from '../../lib/admin/usePagedReport'
 
@@ -141,6 +142,7 @@ export default function AdminHistorySection() {
   const csv = useCsvExport(err => apiErrorMessageOr(err, t, 'adminHistory.exportFailed'))
 
   function applyFilters() {
+    csv.clearError()
     setApplied({
       category: draftCategory,
       actor: draftActor.trim(),
@@ -166,6 +168,7 @@ export default function AdminHistorySection() {
     setDraftSystem(false)
     setDraftSince('')
     setDraftUntil('')
+    csv.clearError()
     setApplied({ category: '', actor: '', target: '', system: false, since: '', until: '' })
   }
 
@@ -277,7 +280,8 @@ export default function AdminHistorySection() {
       {loading && items.length === 0 ? (
         <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminHistory.loading')}</div>
       ) : items.length === 0 ? (
-        <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminHistory.empty')}</div>
+        // After a failed load the error above says it all.
+        !error && <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminHistory.empty')}</div>
       ) : (
         <>
           <div style={{ fontSize: 11, opacity: 0.65, marginBottom: 4 }}>
@@ -310,7 +314,7 @@ export default function AdminHistorySection() {
                             {item.actor_username}
                             {item.actor_role && (
                               <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.6 }}>
-                                ({item.actor_role})
+                                ({roleLabel(t, item.actor_role)})
                               </span>
                             )}
                           </>

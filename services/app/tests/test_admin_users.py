@@ -57,7 +57,7 @@ def test_non_admin_cannot_create_user(client, manager_headers, instructor_header
 def test_admin_cannot_self_delete(client, admin_headers, admin_user):
     r = client.delete(f"/api/admin/users/{admin_user.id}", headers=admin_headers)
     assert r.status_code == 400
-    assert "yourself" in (r.json().get("detail") or "").lower()
+    assert r.json()["detail"]["code"] == "adminUsers.cannotDeleteSelf"
 
 
 def test_admin_cannot_delete_last_admin(client, admin_headers, db_session, admin_user):

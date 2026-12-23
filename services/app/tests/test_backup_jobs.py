@@ -561,7 +561,7 @@ def test_restore_apply_releases_the_slot_when_the_running_write_fails(admin_head
     from wsi_app.main import app
     from wsi_app.routers import admin_backup as ab
 
-    monkeypatch.setattr(ab, "verify_reauth_password", lambda *a, **k: True)
+    monkeypatch.setattr(ab, "verify_admin_reauth_password", lambda *a, **k: True)
     real = _jobs.store.update
 
     def update(job_id, **fields):

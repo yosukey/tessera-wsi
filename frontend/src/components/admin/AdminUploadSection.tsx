@@ -275,7 +275,9 @@ function AdminUploadSectionInner({ refreshSlides, onRunningChange, leaveRef }: P
   // lose data.
   const probablyOnServer = (it: UploadItem) =>
     it.failureKind === 'canceled-after-upload' || it.failureKind === 'network-verify'
-  const retryVisible = !running && !!summary && summary.failed + summary.canceled > 0
+  // Hidden after an auth stop, like Start: every file would 401 again, with
+  // the reasons they failed for cleared.
+  const retryVisible = !running && !authExpired && !!summary && summary.failed + summary.canceled > 0
   const retryShort = retryVisible
     ? spaceFor(items.filter((it) =>
       it.status === 'queued'
@@ -325,7 +327,7 @@ function AdminUploadSectionInner({ refreshSlides, onRunningChange, leaveRef }: P
                 onChange={onFilesSelected}
                 style={{ boxSizing: 'border-box', width: '100%' }}
               />
-              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 3, wordBreak: 'break-all' }}>
+              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 3, overflowWrap: 'anywhere' }}>
                 {maxUploadBytes != null
                   ? t('adminDash.allowedExtensions', { exts: allowedExtensions.join(', '), limit: formatByteLimit(maxUploadBytes) })
                   : t('adminDash.allowedExtensionsOnly', { exts: allowedExtensions.join(', ') })}

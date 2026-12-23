@@ -118,7 +118,9 @@ from .db import engine, SessionLocal, configure_request_concurrency
 from .models import Base, User, NetworkSettings
 from .auth import (
     MANAGER_OR_ABOVE,
+    MAX_PASSWORD_LEN,
     MIN_JWT_SECRET_BYTES,
+    MIN_PASSWORD_LEN,
     ROLE_ADMIN,
     STAFF_ROLES,
     bearer_token,
@@ -214,12 +216,12 @@ def bootstrap_admin():
         # would seed an admin nobody can log in as (the login form caps it).
         try:
             validate_password_strength(pw)
-        except HTTPException as exc:
+        except HTTPException:
             raise RuntimeError(
-                f"ADMIN_BOOTSTRAP_PASSWORD is not acceptable ({exc.detail}) and "
-                "no admin user exists yet. Set ADMIN_BOOTSTRAP_PASSWORD in "
-                "/etc/wsi/wsi.env to a value that meets the password policy "
-                "before starting."
+                "ADMIN_BOOTSTRAP_PASSWORD is not acceptable and no admin user "
+                "exists yet. Set ADMIN_BOOTSTRAP_PASSWORD in /etc/wsi/wsi.env "
+                f"to a value of {MIN_PASSWORD_LEN} to {MAX_PASSWORD_LEN} "
+                "characters before starting."
             ) from None
         user = db.execute(
             select(User).where(User.username == username)
@@ -1182,6 +1184,12 @@ async def _log_unhandled_exception(request: Request, exc: Exception):
     return PlainTextResponse("Internal Server Error", status_code=500)
 
 
+# A path segment that is read as an integer (pydantic also takes a sign,
+# underscores, a zero fraction and spaces around it) of 19 digits or more, as
+# 2**63 has.
+_LONG_INT_RE = re.compile(r"\s*[+-]?[0-9_]{19,}(\.0*)?\s*")
+
+
 async def _handle_overflow_error(request: Request, exc: Exception):
     """Map an out-of-range integer to 422 rather than letting it 500.
 
@@ -1196,9 +1204,13 @@ async def _handle_overflow_error(request: Request, exc: Exception):
 
     Still logged (at warning, without a stack) so a genuine internal overflow
     — one not caused by caller input — remains visible on the admin log surface
-    instead of being silently reported as a client error.
+    instead of being silently reported as a client error. An id in the path
+    that no row can have is the caller's, and only noted at info: a client
+    repeating one must not push real entries out of ``error_logs``.
     """
-    logging.getLogger("wsi_app.unhandled").warning(
+    id_in_path = any(_LONG_INT_RE.fullmatch(str(v)) for v in request.path_params.values())
+    logging.getLogger("wsi_app.unhandled").log(
+        logging.INFO if id_in_path else logging.WARNING,
         "integer out of range during %s %s: %s",
         request.method, request.url.path, exc,
         extra={"request_path": request.url.path, "request_method": request.method},

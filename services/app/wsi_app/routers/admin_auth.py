@@ -17,9 +17,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import app_auth, login_throttle, mfa, network
-from ..admin_helpers import CTRL_CHAR_RE, audit, coerce_aware, staff_username_taken, utcnow
+from ..admin_helpers import (
+    CTRL_CHAR_RE,
+    api_error,
+    audit,
+    coerce_aware,
+    staff_username_taken,
+    utcnow,
+)
 from ..auth import (
     MAX_USERNAME_LEN,
+    ROLE_ADMIN,
     KNOWN_DEVICE_COOKIE_PATH,
     KNOWN_DEVICE_TTL_SECONDS,
     MFA_PENDING_AUDIENCE,
@@ -38,7 +46,7 @@ from ..auth import (
     verify_password,
 )
 from ..config import settings
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..models import User
 from ..network import get_client_ip
 from ..schemas import AdminMeUpdateIn, LoginIn, LoginOut
@@ -636,6 +644,33 @@ def verify_reauth_password(
     return True
 
 
+def verify_admin_reauth_password(
+    request: Request, admin: User, password: str, **audit_extra,
+) -> bool:
+    """:func:`verify_reauth_password`, plus a 401 if ``admin`` stopped being an
+    active admin, or was signed out, while the password was being checked.
+
+    The hash takes a noticeable fraction of a second, long enough for another
+    admin's suspension to commit in between. Endpoints whose own write is not
+    conditional on the account's state call this one.
+    """
+    admin_id, token_version = admin.id, int(admin.token_version or 0)
+    if not verify_reauth_password(request, admin, password, **audit_extra):
+        return False
+    with SessionLocal() as db:
+        still_good = db.execute(
+            select(User.id).where(
+                User.id == admin_id,
+                User.is_active.is_(True),
+                User.role == ROLE_ADMIN,
+                User.token_version == token_version,
+            )
+        ).first()
+    if still_good is None:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return True
+
+
 @router.get("/api/admin/me")
 def admin_me(
     user: User = Depends(get_current_user),
@@ -667,7 +702,7 @@ def admin_update_me(
     read_tv = int(user.token_version or 0)
     # Throttled and audited: see verify_reauth_password.
     if not verify_reauth_password(request, user, body.current_password, password_hash=read_hash):
-        raise HTTPException(status_code=400, detail="Current password is incorrect")
+        raise api_error(400, "adminUsers.err.wrongPassword")
 
     new_username = (body.username or "").strip()
     new_password = body.new_password or ""
@@ -680,10 +715,10 @@ def admin_update_me(
     # truncate the value in those sinks. The schema already caps the length at
     # MAX_USERNAME_LEN, but does not filter control chars.
     if new_username and CTRL_CHAR_RE.search(new_username):
-        raise HTTPException(status_code=422, detail="username: invalid characters")
+        raise api_error(422, "adminUsers.err.usernameInvalid")
 
     if not new_username and not new_password:
-        raise HTTPException(status_code=400, detail="Nothing to update")
+        raise api_error(400, "adminUsers.err.nothingToUpdate")
 
     if new_password:
         validate_password_strength(new_password)
@@ -712,17 +747,14 @@ def admin_update_me(
         )
         if swapped.rowcount != 1:
             db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="The account changed while this request was in flight. Sign in again and retry.",
-            )
+            raise api_error(409, "adminMfa.err.accountChanged")
 
     if username_changed:
         # Case-insensitive, matching admin_create_user: renaming to a spelling
         # that differs from an existing account only by case would produce the
         # same two-near-identical-accounts confusion.
         if staff_username_taken(db, new_username, exclude_id=user.id):
-            raise HTTPException(status_code=400, detail="Username already in use")
+            raise api_error(400, "adminUsers.err.usernameTaken")
         # A rename alone is authorised by the same re-auth, so it commits
         # through the same compare-and-swap as a password change: a password
         # change, suspension or forced logout landing between the re-auth and
@@ -744,19 +776,17 @@ def admin_update_me(
             # Lost the race against a concurrent rename / create to the same
             # username (users.username UNIQUE).
             db.rollback()
-            raise HTTPException(status_code=400, detail="Username already in use")
+            raise api_error(400, "adminUsers.err.usernameTaken")
         if renamed.rowcount != 1:
             db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="The account changed while this request was in flight. Sign in again and retry.",
-            )
+            raise api_error(409, "adminMfa.err.accountChanged")
 
-    # Mint from this request's own outcome, not a fresh read of the row after
-    # the commit (which expires it): a sign-out-everywhere, suspension or other
-    # bump committed in between would otherwise be read back, and the token
-    # handed out below would carry that newer generation and survive the
-    # revocation it was meant to fall to.
+    # Answer and mint from this request's own outcome, not a fresh read of the
+    # row after the commit (which expires it): a sign-out-everywhere, suspension
+    # or other bump committed in between would otherwise be read back, and the
+    # token handed out below would carry that newer generation and survive the
+    # revocation it was meant to fall to. A row deleted in between could not be
+    # read at all.
     account = SimpleNamespace(
         id=user.id,
         username=new_username if username_changed else user.username,
@@ -771,19 +801,20 @@ def admin_update_me(
         # to the same username; surface the same 400 the create/register
         # paths produce rather than bubbling a 500 with an aborted txn.
         db.rollback()
-        raise HTTPException(status_code=400, detail="Username already in use")
-    audit(
-        user,
-        "admin.account.update",
-        target=str(user.id),
-        username_changed=username_changed,
-        password_changed=bool(new_password),
-    )
+        raise api_error(400, "adminUsers.err.usernameTaken")
+    if username_changed or new_password:
+        audit(
+            account,
+            "admin.account.update",
+            target=str(account.id),
+            username_changed=username_changed,
+            password_changed=bool(new_password),
+        )
     resp = {
         "ok": True,
-        "id": user.id,
-        "username": user.username,
-        "role": user.role,
+        "id": account.id,
+        "username": account.username,
+        "role": account.role,
         "role_permissions": role_permissions_payload(db),
     }
     if new_password:

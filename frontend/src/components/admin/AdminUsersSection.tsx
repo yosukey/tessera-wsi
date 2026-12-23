@@ -19,6 +19,7 @@ import { logger } from '../../lib/logger'
 import { formatInEmbeddedOffset } from '../../lib/admin/datetime'
 import { useI18n } from '../../lib/i18n'
 import { apiErrorMessage, localizedErrorDetail, withErrorDetail } from '../../lib/admin/apiError'
+import { MIN_PASSWORD_LEN, charCount } from '../../lib/admin/validation'
 
 const ROLE_TONE: Record<Role, 'brand' | 'success' | 'info'> = {
   admin: 'brand',
@@ -43,7 +44,9 @@ export default function AdminUsersSection({ me }: Props) {
   // why it is empty rather than "Loading…" for ever. Kept as the error and
   // worded at render, in the language shown then.
   const [permsLoadError, setPermsLoadError] = useState<unknown>(null)
+  const [permsReloadKey, setPermsReloadKey] = useState(0)
   const [loadError, setLoadError] = useState('')
+  const [usersReloadKey, setUsersReloadKey] = useState(0)
 
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -68,6 +71,7 @@ export default function AdminUsersSection({ me }: Props) {
 
   useEffect(() => {
     const ctrl = new AbortController()
+    setLoadError('')
     adminListUsers({ signal: ctrl.signal })
       .then(setUsers)
       .catch((err) => {
@@ -75,6 +79,13 @@ export default function AdminUsersSection({ me }: Props) {
         logger.error('list users failed:', err)
         setLoadError(apiErrorMessage(err, t) || t('adminUsers.loadFailed'))
       })
+    return () => ctrl.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usersReloadKey])
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    setPermsLoadError(null)
     adminGetRolePermissions({ signal: ctrl.signal })
       .then(setPerms)
       .catch((err) => {
@@ -83,18 +94,19 @@ export default function AdminUsersSection({ me }: Props) {
         setPermsLoadError(err)
       })
     return () => ctrl.abort()
-  }, [])
+  }, [permsReloadKey])
 
-  // The signed-in admin's own row follows a two-factor change made in the
-  // Account panel above (me.mfa), without refetching the list or disturbing
-  // a form in progress here.
+  // The signed-in admin's own row follows a two-factor or username change
+  // made in the Account panels above, without refetching the list or
+  // disturbing a form in progress here.
   const selfMfaEnabled = me.mfa?.enabled
   useEffect(() => {
-    if (selfMfaEnabled === undefined) return
     setUsers((prev) => (prev
-      ? prev.map((u) => (u.id === me.id && u.mfa_enabled !== selfMfaEnabled ? { ...u, mfa_enabled: selfMfaEnabled } : u))
+      ? prev.map((u) => (u.id === me.id
+        ? { ...u, username: me.username, mfa_enabled: selfMfaEnabled ?? u.mfa_enabled }
+        : u))
       : prev))
-  }, [selfMfaEnabled, me.id])
+  }, [selfMfaEnabled, me.id, me.username])
 
   const activeAdminCount = useMemo(() => {
     if (!users) return 0
@@ -113,11 +125,18 @@ export default function AdminUsersSection({ me }: Props) {
       setCreateMsg({ text: t('adminUsers.passwordRequired'), tone: 'error' })
       return
     }
+    if (charCount(newPassword) < MIN_PASSWORD_LEN) {
+      setCreateMsg({ text: t('adminUsers.err.passwordTooShort', { min: MIN_PASSWORD_LEN }), tone: 'error' })
+      return
+    }
     await createRequest.run(async () => {
       setCreateMsg(null)
       try {
         const created = await adminCreateUser(username, newPassword, newRole)
-        setUsers((prev) => (prev ? [...prev, created] : [created]))
+        // Without a loaded list the new account alone would pass for all of
+        // them (and for the last admin): load the list instead.
+        setUsers((prev) => (prev && !prev.some((u) => u.id === created.id) ? [...prev, created] : prev))
+        if (users === null) setUsersReloadKey((k) => k + 1)
         setNewUsername('')
         setNewPassword('')
         setNewRole('instructor')
@@ -151,6 +170,7 @@ export default function AdminUsersSection({ me }: Props) {
       try {
         await adminDeleteUser(row.id)
         setUsers((prev) => (prev ? prev.filter((u) => u.id !== row.id) : prev))
+        setMfaResetTarget((prev) => (prev?.id === row.id ? null : prev))
       } catch (err) {
         alert(t('adminUsers.deleteFailed', { error: apiErrorMessage(err, t) }))
       }
@@ -213,7 +233,8 @@ export default function AdminUsersSection({ me }: Props) {
           </div>
           {loadError && (
             <div style={{ fontSize: 12, padding: '6px 8px', borderRadius: 4, background: 'var(--color-danger-bg)', color: 'var(--color-danger-fg)', marginBottom: 8 }}>
-              {loadError}
+              <span style={{ marginRight: 8 }}>{loadError}</span>
+              <Button size="sm" variant="secondary" onClick={() => setUsersReloadKey((k) => k + 1)}>{t('adminDash.retry')}</Button>
             </div>
           )}
           {users === null && !loadError && (
@@ -236,10 +257,15 @@ export default function AdminUsersSection({ me }: Props) {
                 {users.map((u) => {
                   const isSelf = u.id === me.id
                   const isLastAdmin = u.role === 'admin' && u.is_active && activeAdminCount <= 1
-                  const disabledReason = isSelf
+                  const deleteBlocked = isSelf
                     ? t('adminUsers.cannotDeleteSelf')
                     : isLastAdmin
                       ? t('adminUsers.cannotDeleteLastAdmin')
+                      : ''
+                  const disableBlocked = isSelf
+                    ? t('adminUsers.err.cannotDisableSelf')
+                    : isLastAdmin
+                      ? t('adminUsers.err.cannotDisableLastAdmin')
                       : ''
                   const created = formatInEmbeddedOffset(u.created_at, { dateOnly: true })
                   return (
@@ -271,8 +297,8 @@ export default function AdminUsersSection({ me }: Props) {
                           <Button
                             size="sm"
                             variant="secondary"
-                            disabled={!!disabledReason || rowRequest.key !== null}
-                            title={disabledReason || undefined}
+                            disabled={!!disableBlocked || rowRequest.key !== null}
+                            title={disableBlocked || undefined}
                             onClick={() => onToggleActive(u)}
                           >
                             {togglingId === u.id
@@ -284,8 +310,8 @@ export default function AdminUsersSection({ me }: Props) {
                           <Button
                             size="sm"
                             variant="danger"
-                            disabled={!!disabledReason || rowRequest.key !== null}
-                            title={disabledReason || undefined}
+                            disabled={!!deleteBlocked || rowRequest.key !== null}
+                            title={deleteBlocked || undefined}
                             onClick={() => onDelete(u)}
                           >
                             {deletingId === u.id ? '…' : t('adminUsers.deleteButton')}
@@ -396,7 +422,7 @@ export default function AdminUsersSection({ me }: Props) {
           {perms === null && permsLoadError !== null ? (
             <div role="alert" style={{ fontSize: 12, padding: '6px 8px', borderRadius: 4, background: 'var(--color-danger-bg)', color: 'var(--color-danger-fg)' }}>
               <div>{withErrorDetail(t('adminUsers.rolePermsLoadFailed'), localizedErrorDetail(permsLoadError, t))}</div>
-              <div>{t('common.reloadPageToRetry')}</div>
+              <Button size="sm" variant="secondary" style={{ marginTop: 6 }} onClick={() => setPermsReloadKey((k) => k + 1)}>{t('adminDash.retry')}</Button>
             </div>
           ) : perms === null ? (
             <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminUsers.loading')}</div>

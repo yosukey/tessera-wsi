@@ -207,6 +207,7 @@ export default function AdminLogsSection() {
 
   function applyFilters() {
     setNotice('')
+    csv.clearError()
     setApplied({
       level: draftLevel,
       logger: draftLogger.trim(),
@@ -221,6 +222,7 @@ export default function AdminLogsSection() {
   function applyLevel(level: string) {
     setDraftLevel(level)
     setNotice('')
+    csv.clearError()
     setApplied(a => ({ ...a, level }))
   }
 
@@ -260,6 +262,7 @@ export default function AdminLogsSection() {
     setDraftSince('')
     setDraftUntil('')
     setNotice('')
+    csv.clearError()
     setApplied({ level: '', logger: '', search: '', since: '', until: '' })
   }
 
@@ -391,7 +394,8 @@ export default function AdminLogsSection() {
       {loading && items.length === 0 ? (
         <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminLogs.loading')}</div>
       ) : items.length === 0 ? (
-        <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminLogs.empty')}</div>
+        // After a failed load the error above says it all.
+        !error && <div style={{ fontSize: 12, opacity: 0.7 }}>{t('adminLogs.empty')}</div>
       ) : (
         <>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, marginBottom: 4 }}>

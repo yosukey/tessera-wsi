@@ -30,7 +30,7 @@ from . import config as _config
 from . import login_throttle as _login_throttle
 from .config import settings as _settings
 from .db import SessionLocal
-from .models import AuthSettings, AuthUser
+from .models import AuthSettings, AuthUser, User
 
 _logger = logging.getLogger("wsi_app.app_auth")
 
@@ -772,26 +772,27 @@ def staff_token_valid(authorization_header: str) -> bool:
     return bool(user and user.role in _admin_auth.STAFF_ROLES)
 
 
-def _decode_slide_download(token: str, slide_id: str, db: Session) -> bool:
+def _slide_download_user(token: str, slide_id: str, db: Session) -> Optional[User]:
     try:
         expect = int(slide_id)
     except ValueError:
         # Over int()'s digit limit: no slide has that id, and an exception
         # here would answer anyone's request with a 500 and a logged trace.
-        return False
-    return _admin_auth.decode_slide_download_token(token, expect, db)
+        return None
+    return _admin_auth.slide_download_token_user(token, expect, db)
 
 
 # The three signed-link download routes (see auth._create_download_token),
-# each with the decoder that checks its ``?t=`` token against the path's id.
+# each with the function that checks its ``?t=`` token against the path's id
+# and returns the admin who minted it.
 # ``[0-9]+`` cannot match ``export``, so the export and slide routes never
 # compete for a path.
 _SIGNED_DOWNLOAD_ROUTES = (
     (re.compile(r"/api/admin/backup/([^/]+)/download"),
-     _admin_auth.decode_backup_download_token),
+     _admin_auth.backup_download_token_user),
     (re.compile(r"/api/admin/slides/export/([^/]+)/download"),
-     _admin_auth.decode_export_download_token),
-    (re.compile(r"/api/admin/slides/([0-9]+)/download"), _decode_slide_download),
+     _admin_auth.export_download_token_user),
+    (re.compile(r"/api/admin/slides/([0-9]+)/download"), _slide_download_user),
 )
 
 
@@ -806,20 +807,20 @@ def signed_download_valid(method: str, path: str, token: Optional[str]) -> bool:
     the download away before the route could look at the token. The token is
     a staff credential in its own right: minted only for an admin, scoped to
     one id, short-lived and re-checked against the minting user's live row
-    (is_active + token_version) — the same checks the staff Bearer bypass
-    relies on. The route re-validates it; this check only decides whether the
-    request may reach the route, so a forged or stale ``t`` still meets the
-    gate. Synchronous DB read: call it from the threadpool.
+    (is_active, role and token_version). The route re-validates it; this check
+    only decides whether the request may reach the route, so a forged or stale
+    ``t`` still meets the gate. Synchronous DB read: call it from the
+    threadpool.
     """
     if not token or method not in ("GET", "HEAD"):
         return False
-    for pattern, decode in _SIGNED_DOWNLOAD_ROUTES:
+    for pattern, token_user in _SIGNED_DOWNLOAD_ROUTES:
         match = pattern.fullmatch(path)
         if match is None:
             continue
         db = SessionLocal()
         try:
-            return bool(decode(token, match.group(1), db))
+            return token_user(token, match.group(1), db) is not None
         finally:
             db.close()
     return False
@@ -1095,9 +1096,13 @@ def verify_ldap(
     # STARTTLS on top of it, which would fail every login. "Use StartTLS" is a
     # no-op for such a URI.
     use_tls = bool(cfg.get("use_starttls")) and not getattr(server, "ssl", False)
-    user_filter = (cfg.get("user_filter") or "(uid={username})").replace(
-        "{username}", _ldap_escape(username)
-    )
+    user_filter = cfg.get("user_filter") or "(uid={username})"
+    if "{username}" not in user_filter:
+        # Such a filter finds the same entry whatever name was typed, and that
+        # entry's password would sign anyone in under any name.
+        _logger.error("LDAP sign-in refused: the user filter has no {username} placeholder")
+        return False
+    user_filter = user_filter.replace("{username}", _ldap_escape(username))
     base_dn = cfg.get("user_base_dn") or ""
     if not base_dn:
         return False
@@ -1234,6 +1239,8 @@ def test_ldap_settings(username: str = "", password: str = "") -> dict:
     bind_pw = cfg.get("bind_password") or ""
     use_tls = bool(cfg.get("use_starttls"))
     user_filter_tpl = cfg.get("user_filter") or "(uid={username})"
+    if "{username}" not in user_filter_tpl:
+        return {"ok": False, "stage": "config", "detail": "The user search filter must contain {username}"}
 
     try:
         # Same verifying Server as verify_ldap, so the test reports a

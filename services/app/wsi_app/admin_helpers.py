@@ -20,16 +20,19 @@ import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, UploadFile
+from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import ObjectDeletedError
 
 from . import disk_space as _disk_space
 from .audit_log import persist_audit_event
 from .config import settings
+from .db import SessionLocal
 from .models import (
     AppMeta,
     Slide,
@@ -178,6 +181,27 @@ def resolve_tour_by_public_id(db: Session, public_id: str) -> Tour:
     return tour
 
 
+# SQLite binds integers as signed 64-bit; a larger one raises OverflowError.
+MAX_DB_ID = 2**63 - 1
+
+# An id in a request body or path that can name a row.
+DbId = Annotated[int, Field(ge=1, le=MAX_DB_ID)]
+
+
+def row_exists(model, row_id: int) -> bool:
+    """Whether ``model`` has a row ``row_id``, read in a session of its own so
+    the caller's snapshot does not start here.
+
+    For the endpoints that take a per-id lock before they look the row up: a
+    lock leaves a file and a map entry behind, which must only ever happen for
+    an id that was issued.
+    """
+    if not 1 <= row_id <= MAX_DB_ID:
+        return False
+    with SessionLocal() as probe:
+        return probe.execute(select(model.id).where(model.id == row_id)).first() is not None
+
+
 def _slide_lock_path(slide_id: int) -> str:
     return os.path.join(settings.data_dir, "locks", f"slide-{int(slide_id)}.lock")
 
@@ -189,8 +213,8 @@ def _slide_thread_lock(slide_id: int) -> threading.Lock:
     a slide that was uploaded once may be re-edited many times over the
     install's lifetime, and an evicted-then-recreated lock would let a
     concurrent caller acquire a *different* lock object than the one held by
-    the in-flight mutation. The total number of slides per install is
-    bounded by storage, so the map's memory footprint is negligible.
+    the in-flight mutation. Callers lock only ids that have (or had) a row,
+    see ``row_exists``, so the map is bounded by the slides ever uploaded.
     """
     with _SLIDE_LOCKS_GUARD:
         lock = _SLIDE_LOCKS.get(slide_id)
@@ -382,6 +406,26 @@ def api_error(status_code: int, code: str, **params) -> HTTPException:
     return HTTPException(status_code=status_code, detail=error_detail(code, **params))
 
 
+def _actor_identity(actor: Optional[User]) -> Tuple[Optional[int], Optional[str], Optional[str]]:
+    """``(id, username, role)`` to record for ``actor``.
+
+    Most audits follow the endpoint's commit, which expires the actor's row;
+    reading it again fails if another admin deleted that account in between.
+    The change is committed by then, so it is recorded under the identity the
+    request signed in with instead of failing the request.
+    """
+    if actor is None:
+        return None, None, None
+    try:
+        return (
+            getattr(actor, "id", None),
+            getattr(actor, "username", None),
+            getattr(actor, "role", None),
+        )
+    except ObjectDeletedError:
+        return getattr(actor, "signed_in_as", (None, None, None))
+
+
 def audit(actor: Optional[User], action: str, target: Optional[str] = None, **extra) -> None:
     """Emit a structured admin audit record at INFO level.
 
@@ -401,9 +445,7 @@ def audit(actor: Optional[User], action: str, target: Optional[str] = None, **ex
     # Snapshot actor scalars once: the actor may be a detached ORM instance
     # (e.g. the background-thread backup.create audit), and both the log
     # payload and the DB row need the same values.
-    actor_id = getattr(actor, "id", None)
-    actor_username = getattr(actor, "username", None)
-    actor_role = getattr(actor, "role", None)
+    actor_id, actor_username, actor_role = _actor_identity(actor)
     payload = {
         "event": "admin_audit",
         "action": action,

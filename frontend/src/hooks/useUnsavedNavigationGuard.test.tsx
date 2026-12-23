@@ -211,3 +211,35 @@ describe('useUnsavedNavigationGuard', () => {
     expect(window.location.pathname).toBe('/admin/dashboard')
   })
 })
+
+describe('several guards on one page', () => {
+  const guard = (d: boolean, message: string) => renderHook(
+    ({ dirty }) => useUnsavedNavigationGuard(dirty, message), { initialProps: { dirty: d } },
+  )
+
+  it('share one entry, and one Back press asks each distinct question once', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const before = window.history.length
+    guard(true, 'discard?')
+    guard(true, 'cancel the upload?')
+    guard(true, 'discard?')
+    guard(false, 'nothing at stake')
+    expect(window.history.length).toBe(before + 1)
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin'))
+    expect(confirm.mock.calls).toEqual([['discard?'], ['cancel the upload?']])
+  })
+
+  it('keep the entry while any of them still has something at stake', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    guard(true, 'discard?')
+    const dialog = guard(true, 'cancel the upload?')
+    dialog.rerender({ dirty: false })
+    dialog.unmount()
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(window.history.state?.wsiNavGuard).toBeTruthy()
+    await goBack()
+    await waitFor(() => expect(confirm.mock.calls).toEqual([['discard?']]))
+    expect(window.location.pathname).toBe('/admin/tours/1')
+  })
+})

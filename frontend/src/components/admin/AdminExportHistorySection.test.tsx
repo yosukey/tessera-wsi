@@ -63,4 +63,14 @@ describe('AdminExportHistorySection', () => {
     expect(api.adminDeleteExport).toHaveBeenCalledTimes(1)
     vi.mocked(window.confirm).mockRestore()
   })
+
+  it('does not call a list that failed to load empty', async () => {
+    api.adminListExports.mockRejectedValueOnce(new Error('list broke')).mockResolvedValueOnce([])
+    render(section(0))
+    expect((await screen.findByRole('alert')).textContent).toBe('list broke')
+    expect(screen.queryByText('No export bundles are currently available.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('No export bundles are currently available.')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })

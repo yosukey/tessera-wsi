@@ -59,6 +59,9 @@ interface Props {
   // reports them so the dashboard can confirm before leaving, and registers
   // its navigation guard's exit in leaveRef (see AdminNetworkAuthSection).
   onSeasonalDirtyChange?: (dirty: boolean) => void
+  // Whether this form has unsaved edits. Its values live in the parent, so the
+  // last report stands while the section is unmounted.
+  onDirtyChange?: (dirty: boolean) => void
   leaveRef?: MutableRefObject<((go: () => void) => void) | null>
 }
 
@@ -83,7 +86,7 @@ export default function AdminViewerSettingsSection({
   onSavedSiteTitle,
   onSavedOverlays,
   loadError, onRetryLoad,
-  onSeasonalDirtyChange, leaveRef,
+  onDirtyChange, onSeasonalDirtyChange, leaveRef,
 }: Props) {
   const { t } = useI18n()
   const { values: v, set, savedSnapshot, setSavedSnapshot } = form
@@ -191,6 +194,7 @@ export default function AdminViewerSettingsSection({
   // there's a known-saved baseline to compare against, nothing can be
   // claimed as "dirty", so the indicator is suppressed in that window.
   const isDirty = !!savedSnapshot && currentSnapshot !== savedSnapshot
+  useEffect(() => { onDirtyChange?.(isDirty) }, [onDirtyChange, isDirty])
   // Title color is allowed to be empty (means "use theme default"), but
   // a non-empty value must be a 6-digit hex. Gating Save on this stops
   // the user from posting a payload the server will 422 on, and powers

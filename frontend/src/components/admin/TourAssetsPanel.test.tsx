@@ -69,6 +69,18 @@ describe('TourAssetsPanel', () => {
     expect(setAssets).toHaveBeenCalledWith(items)
   })
 
+  it('reports an upload as done, and lists it, when only the list reload failed', async () => {
+    api.adminUploadTourAsset.mockResolvedValue({ name: 'a.png', url: '/assets/tours/pub1/a.png' })
+    api.adminListTourAssets.mockRejectedValue(new Error('list broke'))
+    const setAssets = vi.fn()
+    const { container } = render(panel(1, setAssets))
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['x'], 'a.png', { type: 'image/png' })] } })
+    expect(await screen.findByText('Uploaded: a.png')).toBeTruthy()
+    expect(setAssets).toHaveBeenCalledWith([{ name: 'a.png', url: '/assets/tours/pub1/a.png' }])
+    expect(screen.queryByText(/list broke/)).toBeNull()
+  })
+
   it('names the server cap it was given when a file is too large', async () => {
     const actual = await vi.importActual<typeof import('../../lib/api')>('../../lib/api')
     api.adminUploadTourAsset.mockRejectedValue(new actual.FileTooLargeError())

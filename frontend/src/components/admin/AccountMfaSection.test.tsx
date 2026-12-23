@@ -15,7 +15,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 }))
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,AAAA') } }))
 
-import type { MfaStatus } from '../../lib/api'
+import { ApiCodeError, type MfaStatus } from '../../lib/api'
 import { I18nProvider } from '../../lib/i18n'
 import { STORAGE_KEYS } from '../../lib/storageKeys'
 import AccountMfaSection from './AccountMfaSection'
@@ -81,6 +81,24 @@ describe('AccountMfaSection', () => {
     expect(screen.getByText('On')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'I have saved these codes' }))
     expect(screen.queryByTestId('mfa-recovery-codes')).toBeNull()
+  })
+
+  it('goes back to the first step when the setup has expired', async () => {
+    // The QR code on screen can no longer be confirmed with any code.
+    api.adminMfaSetup.mockResolvedValue({
+      secret: 'JBSWY3DPEHPK3PXP', otpauth_uri: 'otpauth://totp/x', issuer: 'Tessera', account: 'alice',
+      setup_token: 'setup', expires_in: 600,
+    })
+    api.adminMfaConfirm.mockRejectedValue(new ApiCodeError('adminMfa.err.setupExpired', {}))
+    render(<Harness initial={OFF} />)
+    fireEvent.change(screen.getByLabelText('Current password (for verification)'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
+    await screen.findByTestId('mfa-secret')
+    fireEvent.change(screen.getByPlaceholderText('123456'), { target: { value: '123456' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and turn on' }))
+    expect(await screen.findByRole('button', { name: 'Turn on' })).toBeTruthy()
+    expect(screen.queryByTestId('mfa-secret')).toBeNull()
+    expect(screen.getByText(/expired/i)).toBeTruthy()
   })
 
   it('says so when the server cannot enrol (no WSI_MFA_KEY)', () => {

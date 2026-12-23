@@ -20,6 +20,9 @@ import pytest
 from wsi_app import jobs
 
 
+ORPHAN_ID = "0" * 31 + "a"
+
+
 def _dead_pid() -> int:
     """Return a pid that is guaranteed not to be alive right now."""
     p = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -39,14 +42,14 @@ def store(tmp_path):
 def test_orphaned_running_job_is_reaped_and_unblocks(store):
     """A running record whose owning worker is gone must not wedge the slot."""
     orphan = jobs.Job(
-        id="orphan", kind="backup", state="running", created_at="x", pid=_dead_pid()
+        id=ORPHAN_ID, kind="backup", state="running", created_at="x", pid=_dead_pid()
     )
-    store._persist(orphan)
+    assert store._persist(orphan)
 
     # The dead owner means the slot is actually free.
     assert store.has_running() is False
     # has_running reaps the stale file so it stops being parsed every call.
-    assert not os.path.isfile(store._job_path("orphan"))
+    assert not os.path.isfile(store._job_path(ORPHAN_ID))
     # A fresh job can now claim the slot.
     assert store.try_claim_running("backup") is not None
 
@@ -62,20 +65,31 @@ def test_live_running_job_still_blocks(store):
 def test_prune_terminal_sweeps_orphaned_nonterminal(store):
     """The startup prune_terminal() must clear crash-orphaned running records."""
     orphan = jobs.Job(
-        id="orphan", kind="restore_apply", state="running", created_at="x",
+        id=ORPHAN_ID, kind="restore_apply", state="running", created_at="x",
         pid=_dead_pid(),
     )
-    store._persist(orphan)
+    assert store._persist(orphan)
     assert store.prune_terminal() >= 1
-    assert not os.path.isfile(store._job_path("orphan"))
+    assert not os.path.isfile(store._job_path(ORPHAN_ID))
 
 
 def test_record_without_pid_counts_as_dead(store):
     """A record without a pid (pid=None) cannot still be running."""
-    rec = jobs.Job(id="nopid", kind="backup", state="running", created_at="x")
+    rec = jobs.Job(id=ORPHAN_ID, kind="backup", state="running", created_at="x")
     assert rec.pid is None
-    store._persist(rec)
+    assert store._persist(rec)
     assert store.has_running() is False
+
+
+@pytest.mark.parametrize("job_id", ["", "../outside", "..%2Foutside", "A" * 32, "0" * 33])
+def test_an_id_no_job_has_never_becomes_a_path(store, tmp_path, job_id):
+    """A record outside the job directory is neither read nor reaped."""
+    outside = tmp_path / "outside.json"
+    text = json.dumps({"id": "outside", "kind": "backup", "state": "running", "created_at": "x"})
+    outside.write_text(text)
+    assert store._job_path(job_id) is None
+    assert store.get_reaping_orphan(job_id) is None
+    assert outside.read_text() == text
 
 
 def test_prune_terminal_evicts_old_inmemory_terminal(store):

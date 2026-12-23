@@ -144,7 +144,7 @@ export async function adminListAllSyncSessions(): Promise<AdminSyncSessionInfo[]
   const r = await fetch('/api/admin/sync/sessions/all', {
     headers: bearerHeaders(token),
   })
-  if (r.status === 401 || r.status === 403) throw new UnauthorizedError(r.status)
+  if (r.status === 403) throw new UnauthorizedError(403)
   if (!r.ok) await throwApi(r, 'list all sync sessions failed')
   const body = await r.json()
   return body.sessions ?? []

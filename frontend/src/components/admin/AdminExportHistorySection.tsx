@@ -69,7 +69,6 @@ export default function AdminExportHistorySection({ reloadSignal }: Props) {
     } catch (err) {
       if (seq !== loadSeqRef.current) return
       setError(apiErrorMessage(err, t))
-      setItems([])
     }
   }, [t])
 
@@ -92,6 +91,7 @@ export default function AdminExportHistorySection({ reloadSignal }: Props) {
       setError('')
       try {
         await adminDeleteExport(item.export_id)
+        setItems((prev) => prev && prev.filter((i) => i.export_id !== item.export_id))
         await load()
       } catch (err) {
         setError(apiErrorMessage(err, t))

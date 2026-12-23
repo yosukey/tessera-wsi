@@ -100,6 +100,20 @@ function parseDate(raw: string, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, n))
 }
 
+// `sb` with the dates as typed: what a save would send.
+function withTypedDates(sb: SeasonalBackground, raw: RawDates | undefined): SeasonalBackground {
+  if (!raw) return sb
+  const start_month = parseDate(raw.sm, 1, 12, sb.start_month)
+  const end_month = parseDate(raw.em, 1, 12, sb.end_month)
+  return {
+    ...sb,
+    start_month,
+    start_day: clampDay(start_month, parseDate(raw.sd, 1, 31, sb.start_day)),
+    end_month,
+    end_day: clampDay(end_month, parseDate(raw.ed, 1, 31, sb.end_day)),
+  }
+}
+
 type Props = {
   // Reports whether any slot has unsaved edits, so the dashboard can confirm
   // before a sidebar tab switch (or a header link / Logout) unmounts the
@@ -160,19 +174,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
     const sb = items[slot]
     const saved = savedItems[slot]
     if (!sb || !saved) return false
-    const raw = rawDates[slot]
-    let start_month = sb.start_month
-    let start_day = sb.start_day
-    let end_month = sb.end_month
-    let end_day = sb.end_day
-    if (raw) {
-      start_month = parseDate(raw.sm, 1, 12, start_month)
-      start_day = parseDate(raw.sd, 1, 31, start_day)
-      end_month = parseDate(raw.em, 1, 12, end_month)
-      end_day = parseDate(raw.ed, 1, 31, end_day)
-      start_day = clampDay(start_month, start_day)
-      end_day = clampDay(end_month, end_day)
-    }
+    const { start_month, start_day, end_month, end_day } = withTypedDates(sb, rawDates[slot])
     return (
       sb.enabled !== saved.enabled ||
       sb.label !== saved.label ||
@@ -282,24 +284,11 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
     // Flush any unblurred raw date text first, so a save triggered by
     // pressing the row's Save button without leaving the date field
     // doesn't send stale numeric values.
-    const raw = rawDates[slot]
-    let start_month = sb0.start_month
-    let start_day = sb0.start_day
-    let end_month = sb0.end_month
-    let end_day = sb0.end_day
-    if (raw) {
-      start_month = parseDate(raw.sm, 1, 12, start_month)
-      start_day = parseDate(raw.sd, 1, 31, start_day)
-      end_month = parseDate(raw.em, 1, 12, end_month)
-      end_day = parseDate(raw.ed, 1, 31, end_day)
-      start_day = clampDay(start_month, start_day)
-      end_day = clampDay(end_month, end_day)
-    }
     // Flush title color too: trim + lowercase mirrors the on-blur
     // normalization, in case the user typed and hit Save before the
     // text input blurred.
     const title_color = sb0.title_color.trim().toLowerCase()
-    const sb: SeasonalBackground = { ...sb0, start_month, start_day, end_month, end_day, title_color }
+    const sb: SeasonalBackground = { ...withTypedDates(sb0, rawDates[slot]), title_color }
     setItems((prev) => ({ ...prev, [slot]: sb }))
     syncRaw(slot, sb)
     clearMsg()
@@ -418,7 +407,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
           const saving = savingSlot === slot
           // Another row's request is out: this row's request controls wait.
           const waiting = busySlot !== null && busySlot !== slot
-          const rangeInvalid = isRangeInvalid(sb)
+          const rangeInvalid = isRangeInvalid(withTypedDates(sb, rawDates[slot]))
           // Color is invalid only when non-empty AND not parseable as
           // "#rrggbb"; empty is intentionally allowed (means "use theme
           // default"). Blocks the row's Save so the user can't submit
@@ -456,7 +445,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
                   value={sb.label}
                   onChange={(e) => update(slot, { label: e.target.value.slice(0, 128) })}
                   placeholder={t('adminDash.seasonalBg.labelPlaceholder')}
-                  style={{ flex: 1, fontSize: 12 }}
+                  style={{ flex: 1, minWidth: 0, fontSize: 12 }}
                 />
               </div>
 
@@ -575,7 +564,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
                 </div>
               )}
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {sb.has_image && sb.image_url ? (
                   <SlotPreview url={sb.image_url} />
                 ) : (
@@ -601,7 +590,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
                   accept=".png,.apng,.gif,image/png,image/gif"
                   onChange={(e) => onUpload(slot, e)}
                   disabled={waiting}
-                  style={{ fontSize: 11 }}
+                  style={{ fontSize: 11, maxWidth: '100%' }}
                 />
                 {sb.has_image && (
                   <button

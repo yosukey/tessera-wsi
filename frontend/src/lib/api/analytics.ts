@@ -564,6 +564,8 @@ export function adminDownloadAnalyticsCsv(
     include_bots?: boolean
     include_staff?: boolean
     actor_role?: ActorRoleFilter
+    signal?: AbortSignal
+    onProgress?: (receivedBytes: number) => void
   } = {},
 ): Promise<void> {
   // The per-row filters exist only on the raw `recent` rows; the server
@@ -589,5 +591,7 @@ export function adminDownloadAnalyticsCsv(
     headers: authHeaders(),
     fallbackName: `analytics-${dataset}.csv`,
     failMessage: 'csv export failed',
+    signal: opts.signal,
+    onProgress: opts.onProgress,
   })
 }

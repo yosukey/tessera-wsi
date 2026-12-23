@@ -26,12 +26,14 @@ from .. import disk_space as _disk_space
 from .._serializers import step_to_out, tour_attribute_map, tour_json
 from ..admin_helpers import (
     CTRL_CHAR_RE,
+    DbId,
     api_error,
     apply_tour_attribute_delta,
     audit,
     error_detail,
     mint_public_id,
     rebuild_tour_attributes,
+    row_exists,
     safe_filename,
     storable_asset_name,
     tour_asset_dir,
@@ -328,7 +330,7 @@ BULK_MAX_TOUR_ATTR_VALUES = 200
 
 
 class BulkTourRef(BaseModel):
-    id: int
+    id: DbId
     # The revision the dashboard listed the tour at. A tour changed since
     # (in its editor, another window) is skipped as a conflict rather than
     # overwritten, as the single endpoints' 409 does. None writes
@@ -349,7 +351,7 @@ class BulkTourAttrIn(BaseModel):
 
 
 class BulkTourDeleteIn(BaseModel):
-    tour_ids: List[int]
+    tour_ids: List[DbId]
 
 
 def _check_bulk_tour_count(count: int) -> None:
@@ -909,6 +911,8 @@ def admin_delete_tour(
 def _do_delete_tour(db: Session, tour_id: int) -> bool:
     """Delete the tour row and its asset directory; False when there is no
     such tour. Shared by the single and the bulk delete."""
+    if not row_exists(Tour, tour_id):
+        return False
     # Row delete + directory removal are one critical section against asset
     # uploads (tour_asset_lock): an upload that passed its existence check
     # earlier would otherwise recreate the directory after its removal,
@@ -1988,8 +1992,10 @@ def admin_reorder_steps(
     steps = db.execute(select(Step).where(Step.tour_id == tour_id)).scalars().all()
     if not steps:
         # Nothing to reorder: not a structure change, so don't spend a revision.
+        # The answer comes from the bump being undone rather than from ``t``,
+        # which the rollback expires and a concurrent delete may have removed.
         db.rollback()
-        return {"ok": True, "count": 0, "revision": t.revision}
+        return {"ok": True, "count": 0, "revision": new_rev - 1}
 
     current_ids = {s.id for s in steps}
     if len(requested_ids) != len(steps):

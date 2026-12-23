@@ -17,6 +17,8 @@ import pytest
 from ldap3.core.exceptions import LDAPBindError
 
 from wsi_app import app_auth
+from wsi_app.admin_helpers import get_or_create_singleton
+from wsi_app.models import AuthSettings
 
 BASE_DN = "dc=example,dc=org"
 BIND_DN = f"cn=svc,{BASE_DN}"
@@ -90,6 +92,75 @@ def test_connection_test_reaches_ok(mock_directory):
 def test_connection_test_without_user_passes_search(mock_directory):
     res = app_auth.test_ldap_settings()
     assert res["ok"] is True, res
+
+
+@pytest.mark.parametrize("user_filter", ["(uid=alice)", "(uid={user})"])
+def test_a_filter_without_the_username_admits_nobody(mock_directory, monkeypatch, user_filter):
+    """It finds the same entry for any name, whose password would then sign
+    that person in under every name they care to type."""
+    snapshot = app_auth._snapshot
+    monkeypatch.setattr(app_auth, "_snapshot", app_auth._AuthSnapshot(
+        mode="ldap", ldap=MappingProxyType({**snapshot.ldap, "user_filter": user_filter}),
+    ))
+    assert app_auth.verify_ldap("mallory", "alice-pw") is False
+    res = app_auth.test_ldap_settings("mallory", "alice-pw")
+    assert (res["ok"], res["stage"]) == (False, "config"), res
+
+
+def test_a_filter_without_the_username_is_not_saved(client, admin_headers):
+    r = client.patch("/api/admin/auth/settings", headers=admin_headers,
+                     data={"ldap_user_filter": "(uid={user})"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "adminDash.apiErr.ldapFilterNoUsername"
+
+
+@pytest.fixture
+def stored_filter_without_username(db_session):
+    """As a restored or older database can hold one."""
+    row = get_or_create_singleton(db_session, AuthSettings)
+    row.mode, row.ldap_user_filter = "none", "(uid=alice)"
+    db_session.commit()
+    yield row.ldap_user_filter
+    db_session.expire_all()
+    row.mode, row.ldap_user_filter = "none", ""
+    row.ldap_server_uri = row.ldap_user_base_dn = row.login_message = ""
+    db_session.commit()
+    app_auth.refresh(db_session)
+
+
+def test_switching_to_ldap_with_such_a_filter_stored_is_refused(
+    client, admin_headers, stored_filter_without_username
+):
+    r = client.patch("/api/admin/auth/settings", headers=admin_headers, data={
+        "mode": "ldap", "ldap_server_uri": "ldaps://ldap.example.org",
+        "ldap_user_base_dn": "dc=example,dc=org",
+    })
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "adminDash.apiErr.ldapFilterNoUsername"
+
+
+def test_such_a_filter_left_as_it_is_does_not_block_other_settings(
+    client, admin_headers, db_session, stored_filter_without_username
+):
+    r = client.patch("/api/admin/auth/settings", headers=admin_headers, data={
+        "mode": "none", "ldap_user_filter": stored_filter_without_username,
+        "login_message": "hello",
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["login_message"] == "hello"
+
+    # In LDAP mode nobody can sign in with it: saved, but warned about.
+    row = get_or_create_singleton(db_session, AuthSettings)
+    db_session.refresh(row)
+    row.mode = "ldap"
+    row.ldap_server_uri, row.ldap_user_base_dn = "ldaps://ldap.example.org", "dc=example,dc=org"
+    db_session.commit()
+    r = client.patch("/api/admin/auth/settings", headers=admin_headers, data={
+        "mode": "ldap", "ldap_user_filter": stored_filter_without_username,
+        "login_message": "hello again",
+    })
+    assert r.status_code == 200, r.text
+    assert "{username}" in r.json()["warning"]
 
 
 # ---------------------------------------------------------------------------

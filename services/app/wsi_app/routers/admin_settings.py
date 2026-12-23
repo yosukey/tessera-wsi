@@ -1002,6 +1002,13 @@ _DEFAULT_LDAP_USER_FILTER = "(uid={username})"
 def _effective_ldap_user_filter(raw: Optional[str]) -> str:
     return raw or _DEFAULT_LDAP_USER_FILTER
 
+
+def _ldap_filter_names_the_user(s: AuthSettings) -> bool:
+    """Without the placeholder every sign-in would look up the same entry, so
+    app_auth.verify_ldap refuses such a filter."""
+    return "{username}" in _effective_ldap_user_filter(s.ldap_user_filter)
+
+
 # Leave-alone sentinel for the login-screen strings. FastAPI coerces an empty
 # form value to the Form() default, so an omitted field and an explicitly-empty
 # field are indistinguishable at the handler. A NUL-bearing default that no
@@ -1043,10 +1050,10 @@ def _auth_mode_readiness_warning(db: Session, s: AuthSettings) -> str:
     since the dashboard sign-in sits behind the gate too (only a dashboard
     session already open keeps working). So a *switch* to such a mode is
     refused outright (admin_update_auth_settings: basicNeedsUser,
-    ldapNeedsConfig, googleNeedsConfig); this warning fires for a database
-    already in that state (e.g. restored from a backup, or a partial edit
-    while in the mode), which must stay editable to be fixed. Returns "" when
-    the mode's prerequisites are satisfied.
+    ldapNeedsConfig, ldapFilterNoUsername, googleNeedsConfig); this warning
+    fires for a database already in that state (e.g. restored from a backup,
+    or a partial edit while in the mode), which must stay editable to be
+    fixed. Returns "" when the mode's prerequisites are satisfied.
     """
     mode = s.mode or "none"
     if mode == "basic":
@@ -1063,6 +1070,13 @@ def _auth_mode_readiness_warning(db: Session, s: AuthSettings) -> str:
                 "Auth mode set to 'ldap' but the LDAP server URI and/or user "
                 "base DN is not configured; nobody, staff included, can sign in "
                 "until it is. Fix it from this dashboard tab before closing it."
+            )
+        if not _ldap_filter_names_the_user(s):
+            return (
+                "Auth mode set to 'ldap' but the user search filter has no "
+                "{username} placeholder; nobody, staff included, can sign in "
+                "until it has one. Fix it from this dashboard tab before "
+                "closing it."
             )
     elif mode == "google_oauth":
         # Empty allow-lists (no domain and no individual address) are
@@ -1238,7 +1252,13 @@ def admin_update_auth_settings(
     if _parse_form_bool(clear_ldap_user_filter):
         s.ldap_user_filter = ""
     elif ldap_user_filter is not None:
+        stored_filter = s.ldap_user_filter
         s.ldap_user_filter = _clean_free_text(ldap_user_filter, max_len=512)
+        # Only a change is refused: the dashboard sends the stored filter back
+        # with every save, also in the modes that don't show it.
+        if s.ldap_user_filter != stored_filter and not _ldap_filter_names_the_user(s):
+            db.rollback()
+            raise api_error(422, "adminDash.apiErr.ldapFilterNoUsername")
     if _parse_form_bool(clear_google_client_id):
         s.google_client_id = ""
     elif google_client_id is not None:
@@ -1394,11 +1414,14 @@ def admin_update_auth_settings(
     _new_mode = s.mode or "none"
     if _new_mode in ("ldap", "google_oauth") and (_prev_mode != _new_mode or _prev_ready) \
             and _auth_mode_readiness_warning(db, s):
+        if _new_mode == "google_oauth":
+            code = "adminDash.apiErr.googleNeedsConfig"
+        elif _ldap_filter_names_the_user(s):
+            code = "adminDash.apiErr.ldapNeedsConfig"
+        else:
+            code = "adminDash.apiErr.ldapFilterNoUsername"
         db.rollback()
-        raise api_error(
-            422,
-            "adminDash.apiErr.ldapNeedsConfig" if _new_mode == "ldap" else "adminDash.apiErr.googleNeedsConfig",
-        )
+        raise api_error(422, code)
 
     if (s.mode or "none") == "basic" and _prev_mode != "basic":
         # Close the TOCTOU of the basicNeedsUser check above: a concurrent
@@ -1489,9 +1512,9 @@ def admin_add_auth_user(
 ):
     username = (username or "").strip()
     if not username or len(username) > 128:
-        raise HTTPException(status_code=422, detail="username: 1-128 characters")
+        raise api_error(422, "adminDash.apiErr.authUsernameLength", max=128)
     if CTRL_CHAR_RE.search(username) or ":" in username:
-        raise HTTPException(status_code=422, detail="username: invalid characters")
+        raise api_error(422, "adminDash.apiErr.authUsernameInvalid")
     validate_password_strength(password)
     # Case-insensitive, matching the staff-user create path: two app-auth
     # accounts differing only by case are indistinguishable to an operator
@@ -1504,7 +1527,7 @@ def admin_add_auth_user(
     if db.execute(
         select(AuthUser.id).where(AuthUser.username_key == key).limit(1)
     ).first() is not None:
-        raise HTTPException(status_code=409, detail="username already exists")
+        raise api_error(409, "adminUsers.err.usernameTaken")
     row = AuthUser(username=username, password_hash=hash_password(password))
     db.add(row)
     try:
@@ -1514,7 +1537,7 @@ def admin_add_auth_user(
         # creating the same username; surface the same 409 the deterministic
         # check above produces instead of a 500 with an aborted session.
         db.rollback()
-        raise HTTPException(status_code=409, detail="username already exists")
+        raise api_error(409, "adminUsers.err.usernameTaken")
     audit(admin, "auth.user.create", target=str(row.id), username=row.username)
     return {"id": row.id, "username": row.username}
 
@@ -1528,7 +1551,7 @@ def admin_update_auth_user_password(
 ):
     row = db.get(AuthUser, user_id)
     if not row:
-        raise HTTPException(status_code=404, detail="user not found")
+        raise api_error(404, "adminUsers.err.notFound")
     validate_password_strength(password)
     row.password_hash = hash_password(password)
     db.commit()
@@ -1547,7 +1570,7 @@ def admin_delete_auth_user(
 ):
     row = db.get(AuthUser, user_id)
     if not row:
-        raise HTTPException(status_code=404, detail="user not found")
+        raise api_error(404, "adminUsers.err.notFound")
     # The same lockout as a switch to basic with no users (see
     # admin_update_auth_settings): refuse to remove the last one while the
     # mode is basic.

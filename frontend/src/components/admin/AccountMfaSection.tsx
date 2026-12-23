@@ -7,6 +7,7 @@ import {
   adminMfaDisable,
   adminMfaRegenerateRecoveryCodes,
   adminMfaSetup,
+  isApiCodeError,
   isLastRecoveryCodeSession,
 } from '../../lib/api'
 import { Badge, Button, FormField, Input, LockFieldset, Notice } from '../ui'
@@ -91,6 +92,9 @@ export default function AccountMfaSection({ username, mfa, onChange }: Props) {
         setMsg({ text: t('adminMfa.enabledDone'), error: false })
       } catch (err) {
         setCode('')
+        // No code can confirm this secret any more: back to the first step,
+        // which issues a new one.
+        if (isApiCodeError(err) && err.code === 'adminMfa.err.setupExpired') setSetup(null)
         fail(err)
       }
     })

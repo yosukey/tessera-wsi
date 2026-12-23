@@ -149,13 +149,15 @@ describe('AdminAccount sign out everywhere', () => {
 
 describe('AdminAccount when the account details fail to load', () => {
   it('says why two-factor and user management are missing, and how to recover', async () => {
-    api.adminMe.mockRejectedValue(new RateLimitError())
+    api.adminMe.mockRejectedValueOnce(new RateLimitError())
     mount()
     const alert = await screen.findByText(/Could not load your account details/)
     const box = alert.closest('[role="alert"]')!
     expect(box.textContent).toMatch(/Too many requests/)
-    expect(box.textContent).toContain('Reload the page to try again.')
     // The forms that don't need those details stay usable.
     expect((screen.getByRole('button', { name: 'Update password' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByDisplayValue('alice')).toBeTruthy()
+    expect(screen.queryByText(/Could not load your account details/)).toBeNull()
   })
 })

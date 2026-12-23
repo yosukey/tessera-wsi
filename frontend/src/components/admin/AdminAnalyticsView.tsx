@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AnalyticsRange,
   AnalyticsSummary,
@@ -34,7 +34,8 @@ import {
 } from '../../lib/api'
 import { Locale, useI18n } from '../../lib/i18n'
 import { apiErrorMessage, apiErrorMessageOr } from '../../lib/admin/apiError'
-import type { TFn } from '../../lib/admin/validation'
+import { formatBytes, type TFn } from '../../lib/admin/validation'
+import { useCsvExport } from '../../lib/admin/usePagedReport'
 import { formatInServerTz, serverTzLabel, todayInServerTz } from '../../lib/admin/datetime'
 import AdminAnalyticsClearModal from './AdminAnalyticsClearModal'
 
@@ -54,6 +55,25 @@ const FILTER_DEBOUNCE_MS = 300
 // `_MAX_WINDOW_DAYS` so the client can surface an inline error instead
 // of round-tripping to a 400.
 const MAX_WINDOW_DAYS = 365
+
+const KIND_KEYS: Record<PageViewKind, string> = {
+  top: 'analytics.kindTop',
+  viewer: 'analytics.kindViewer',
+  tour: 'analytics.kindTour',
+}
+
+const UA_CLASS_KEYS: Record<string, string> = {
+  desktop: 'analytics.uaDesktop',
+  mobile: 'analytics.uaMobile',
+  tablet: 'analytics.uaTablet',
+  bot: 'analytics.uaBot',
+  other: 'analytics.uaOther',
+}
+
+function uaClassLabel(t: TFn, uaClass: string): string {
+  const key = UA_CLASS_KEYS[uaClass]
+  return key ? t(key) : uaClass
+}
 
 // Rows the recent-activity log asks for. A response this long has probably
 // been cut short, which the log then says (the CSV export goes further).
@@ -322,7 +342,6 @@ export default function AdminAnalyticsView() {
   const [customStart, setCustomStart] = useState<string>(() => todayInServerTz(null, 29))
   const [customEnd, setCustomEnd] = useState<string>(() => todayInServerTz(null))
   const [customError, setCustomError] = useState<string>('')
-  const [csvBusy, setCsvBusy] = useState<CsvDataset | null>(null)
   // The raw `recent` rows are the most general export (every aggregate
   // shown on the dashboard can be derived from them), so it's the default.
   // The selector lets an operator grab the pre-aggregated tables too.
@@ -332,7 +351,10 @@ export default function AdminAnalyticsView() {
   // dashboard reading as "no traffic"), and the dashboard's next fetch, which
   // empties `err` as it starts, would wipe an export failure. Kept until the
   // next export starts.
-  const [csvErr, setCsvErr] = useState('')
+  const csvErrorText = useCallback((e: unknown) => (
+    isRateLimitError(e) ? t('common.rateLimited') : apiErrorMessage(e, t) || t('analytics.csvFailed')
+  ), [t])
+  const csv = useCsvExport(csvErrorText)
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null)
   const [topSlides, setTopSlides] = useState<TopSlideRow[]>([])
   const [topTours, setTopTours] = useState<TopTourRow[]>([])
@@ -598,41 +620,28 @@ export default function AdminAnalyticsView() {
     setRange({ mode: 'custom', start: customStart, end: customEnd })
   }
 
-  const onDownloadCsv = async () => {
-    if (csvBusy) return
+  const onDownloadCsv = () => {
     const dataset = csvDataset
-    setCsvBusy(dataset)
-    setCsvErr('')
-    try {
-      // Recent-log filters only apply when exporting the raw `recent`
-      // dataset; the pre-aggregated tables never expose per-row filters
-      // so forwarding them would be silently ignored.
-      const recentFilters = dataset === 'recent'
-        ? {
-            user_email: debouncedFilters.user_email || undefined,
-            client_ip: debouncedFilters.client_ip || undefined,
-            kind: debouncedFilters.kind || undefined,
-          }
-        : {}
-      await adminDownloadAnalyticsCsv(dataset, range, {
-        ...recentFilters,
-        include_bots: includeBots,
-        include_staff: includeStaff,
-        actor_role: dataset === 'recent' ? (actorRoleFilter || undefined) : undefined,
-        // Generous cap so the CSV isn't silently truncated to the
-        // on-screen 200-row preview.
-        limit: 10000,
-      })
-    } catch (e: any) {
-      if (isAbortError(e)) return
-      if (isRateLimitError(e)) {
-        setCsvErr(t('common.rateLimited'))
-        return
-      }
-      setCsvErr(apiErrorMessage(e, t) || t('analytics.csvFailed'))
-    } finally {
-      setCsvBusy(null)
-    }
+    // Recent-log filters only apply when exporting the raw `recent`
+    // dataset; the pre-aggregated tables never expose per-row filters
+    // so forwarding them would be silently ignored.
+    const recentFilters = dataset === 'recent'
+      ? {
+          user_email: debouncedFilters.user_email || undefined,
+          client_ip: debouncedFilters.client_ip || undefined,
+          kind: debouncedFilters.kind || undefined,
+        }
+      : {}
+    void csv.start((opts) => adminDownloadAnalyticsCsv(dataset, range, {
+      ...recentFilters,
+      include_bots: includeBots,
+      include_staff: includeStaff,
+      actor_role: dataset === 'recent' ? (actorRoleFilter || undefined) : undefined,
+      // Generous cap so the CSV isn't silently truncated to the
+      // on-screen 200-row preview.
+      limit: 10000,
+      ...opts,
+    }))
   }
 
   // Dashboard (summary + 5 rankings) and the recent-activity log are
@@ -849,7 +858,7 @@ export default function AdminAnalyticsView() {
                     {row.tour_title || `#${row.tour_id}`}
                   </MaybeLink>
                   <div style={{ fontSize: 10, opacity: 0.6 }}>
-                    {row.slide_title || `slide #${row.slide_id}`}
+                    {row.slide_title || t('analytics.untitledSlide', { id: row.slide_id })}
                   </div>
                 </td>
                 <td style={{ ...TD, textAlign: 'right', fontFamily: 'monospace' }}>{fmt(row.views, locale)}</td>
@@ -934,7 +943,7 @@ export default function AdminAnalyticsView() {
           <tbody>
             {ua.map(row => (
               <tr key={row.ua_class}>
-                <td style={TD}>{row.ua_class}</td>
+                <td style={TD}>{uaClassLabel(t, row.ua_class)}</td>
                 <td style={{ ...TD, textAlign: 'right', fontFamily: 'monospace' }}>{fmt(row.views, locale)}</td>
               </tr>
             ))}
@@ -964,7 +973,7 @@ export default function AdminAnalyticsView() {
                     {row.tour_title || `#${row.tour_id}`}
                   </MaybeLink>
                   <div style={{ fontSize: 10, opacity: 0.6 }}>
-                    {row.slide_title || `slide #${row.slide_id}`}
+                    {row.slide_title || (row.slide_id != null ? t('analytics.untitledSlide', { id: row.slide_id }) : '—')}
                   </div>
                 </td>
                 <td style={{ ...TD, textAlign: 'right', fontFamily: 'monospace' }}>
@@ -1094,7 +1103,7 @@ export default function AdminAnalyticsView() {
                     </span>
                   )}
                 </th>
-                <th style={{ ...TH, width: 60 }}>{t('analytics.kind')}</th>
+                <th style={{ ...TH, width: 90 }}>{t('analytics.kind')}</th>
                 <th style={{ ...TH, width: 80 }}>{t('analytics.role')}</th>
                 {/* A floor under the page column: auto table layout squeezes it to
                     min-content, and Japanese labels have no spaces to wrap at, so
@@ -1108,7 +1117,7 @@ export default function AdminAnalyticsView() {
                 <th style={{ ...TH, width: 140 }}>{t('analytics.referrer')}</th>
                 <th style={{ ...TH, width: 160 }}>{t('analytics.user')}</th>
                 <th style={{ ...TH, width: 110 }}>{t('analytics.ip')}</th>
-                <th style={{ ...TH, width: 70 }}>{t('analytics.deviceType')}</th>
+                <th style={{ ...TH, width: 90 }}>{t('analytics.deviceType')}</th>
               </tr>
             </thead>
             <tbody>
@@ -1117,10 +1126,10 @@ export default function AdminAnalyticsView() {
                 let pageLabel: React.ReactNode = '/'
                 let pageHref: string | null = '/'
                 if (row.kind === 'viewer' && row.slide_id) {
-                  pageLabel = row.slide_title || `slide #${row.slide_id}`
+                  pageLabel = row.slide_title || t('analytics.untitledSlide', { id: row.slide_id })
                   pageHref = slideHref(row.slide_public_id)
                 } else if (row.kind === 'tour' && row.slide_id && row.tour_id) {
-                  pageLabel = `${row.tour_title || `tour #${row.tour_id}`} — ${row.slide_title || `slide #${row.slide_id}`}`
+                  pageLabel = `${row.tour_title || t('analytics.untitledTour', { id: row.tour_id })} — ${row.slide_title || t('analytics.untitledSlide', { id: row.slide_id })}`
                   pageHref = tourHref(row.slide_public_id, row.tour_public_id)
                 } else if (row.kind === 'top') {
                   pageLabel = t('analytics.kindTop')
@@ -1129,7 +1138,7 @@ export default function AdminAnalyticsView() {
                 return (
                   <tr key={row.id}>
                     <td style={{ ...TD, fontFamily: 'monospace', fontSize: 11 }}>{timeStr}</td>
-                    <td style={TD}>{row.kind}</td>
+                    <td style={TD}>{KIND_KEYS[row.kind] ? t(KIND_KEYS[row.kind]) : row.kind}</td>
                     <td style={TD}>
                       {row.actor_role && <ActorRoleBadge role={row.actor_role} />}
                     </td>
@@ -1165,7 +1174,7 @@ export default function AdminAnalyticsView() {
                         {shortDigest(row.client_ip)}
                       </button>
                     </td>
-                    <td style={{ ...TD, cursor: row.user_agent ? 'help' : 'default' }} title={row.user_agent || undefined}>{row.ua_class}</td>
+                    <td style={{ ...TD, cursor: row.user_agent ? 'help' : 'default' }} title={row.user_agent || undefined}>{uaClassLabel(t, row.ua_class)}</td>
                   </tr>
                 )
               })}
@@ -1281,7 +1290,7 @@ export default function AdminAnalyticsView() {
           <select
             value={csvDataset}
             onChange={e => setCsvDataset(e.target.value as CsvDataset)}
-            disabled={csvBusy !== null}
+            disabled={csv.exporting}
             style={{ fontSize: 12, padding: '3px 6px' }}
             aria-label={t('analytics.csvDatasetLabel')}
             title={t('analytics.csvDatasetLabel')}
@@ -1297,14 +1306,19 @@ export default function AdminAnalyticsView() {
           </select>
           <button
             onClick={onDownloadCsv}
-            disabled={csvBusy !== null}
+            disabled={csv.exporting}
             style={{ fontSize: 12, padding: '4px 10px' }}
             title={t('analytics.csvDownloadHint')}
           >
-            {csvBusy ? t('analytics.loading') : t('analytics.csvDownload')}
+            {csv.exporting
+              ? (csv.received > 0 ? t('adminLogs.exportProgress', { size: formatBytes(csv.received) }) : t('adminLogs.exporting'))
+              : t('analytics.csvDownload')}
           </button>
-          {csvErr && (
-            <span role="alert" style={{ fontSize: 12, color: 'var(--color-danger-fg)' }}>{csvErr}</span>
+          {csv.exporting && (
+            <button onClick={csv.cancel} style={{ fontSize: 12, padding: '4px 10px' }}>{t('adminLogs.cancelExport')}</button>
+          )}
+          {csv.error && (
+            <span role="alert" style={{ fontSize: 12, color: 'var(--color-danger-fg)' }}>{csv.error}</span>
           )}
           <button
             onClick={onRefresh}

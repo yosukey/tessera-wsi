@@ -16,7 +16,7 @@ const api = vi.hoisted(() => ({
 const role = vi.hoisted(() => ({ admin: false }))
 vi.mock('../../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../../lib/api')>('../../lib/api')
-  return { ...actual, ...api, isAdminFromToken: () => role.admin }
+  return { ...actual, ...api }
 })
 
 import { I18nProvider } from '../../lib/i18n'
@@ -50,6 +50,7 @@ function mount(mdSavedSnapshot = '', extra: Record<string, unknown> = {}) {
         mdSavedSnapshot={mdSavedSnapshot} setMdSavedSnapshot={vi.fn()}
         metaOptionsLoaded
         countsRefreshSignal={0}
+        canEditDisplaySettings={role.admin}
         {...extra}
       />
     </I18nProvider>,
@@ -196,6 +197,7 @@ describe('AdminMetadataSection and tour metadata', () => {
           vsIndexFilterAttrs={[]} setVsIndexFilterAttrs={vi.fn()}
           mdSavedSnapshot="" setMdSavedSnapshot={vi.fn()}
           metaOptionsLoaded
+          canEditDisplaySettings={role.admin}
           countsRefreshSignal={0}
         />
       </I18nProvider>,
@@ -246,6 +248,30 @@ describe('AdminMetadataSection while a change is in flight', () => {
     expect(api.adminRenameMetadataOption).toHaveBeenCalledTimes(1)
     finish({ slides_affected: 0 })
     await waitFor(() => expect(screen.queryByDisplayValue('HE')).toBeNull())
+  })
+
+  it('holds adds while a rename is out, and a rename while an add is', async () => {
+    api.adminGetMetadataCounts.mockResolvedValue({ keys: {}, values: {}, tour_keys: {}, tour_values: {} })
+    let finish: (v: unknown) => void = () => {}
+    api.adminRenameMetadataOption.mockReturnValue(new Promise((r) => { finish = r }))
+    api.adminAddMetadataOption.mockReturnValue(new Promise(() => {}))
+    mount()
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Rename value' }))[0])
+    fireEvent.change(screen.getByDisplayValue('H&E'), { target: { value: 'HE' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply rename' }))
+    const newValue = screen.getAllByPlaceholderText('New value')[0]
+    await waitFor(() => expect(isLocked(newValue)).toBe(true))
+    finish({ slides_affected: 0, tours_affected: 0 })
+    await waitFor(() => expect(isLocked(newValue)).toBe(false))
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rename value' })[0])
+    const box = screen.getByDisplayValue('H&E')
+    fireEvent.change(newValue, { target: { value: 'IHC' } })
+    fireEvent.keyDown(newValue, { key: 'Enter' })
+    await waitFor(() => expect(api.adminAddMetadataOption).toHaveBeenCalledTimes(1))
+    fireEvent.change(box, { target: { value: 'HE' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(api.adminRenameMetadataOption).toHaveBeenCalledTimes(1)
   })
 
   it("holds deletes, renames and adds while a value's delete is out", async () => {

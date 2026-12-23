@@ -25,7 +25,8 @@ type Props = {
   onClose: () => void
   // True while the applied change is in flight: Apply is disabled so a
   // second click can't send it again (for tours, from revisions the first
-  // has already moved past, which would come back as conflicts).
+  // has already moved past, which would come back as conflicts). The dialog
+  // stays open meanwhile: its answer closes it.
   busy?: boolean
 }
 
@@ -42,8 +43,10 @@ export default function BulkCategoryModal({ target, items, metaOptions, customMe
   const panelRef = useRef<HTMLDivElement | null>(null)
   useDialogFocus(panelRef)
 
+  const requestClose = () => { if (!busy) onClose() }
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') requestClose() }
     window.addEventListener('keydown', onKey)
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -51,7 +54,8 @@ export default function BulkCategoryModal({ target, items, metaOptions, customMe
       window.removeEventListener('keydown', onKey)
       document.body.style.overflow = prev
     }
-  }, [onClose])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onClose, busy])
 
   const total = items.length
 
@@ -102,7 +106,7 @@ export default function BulkCategoryModal({ target, items, metaOptions, customMe
       role="dialog"
       aria-modal="true"
       aria-labelledby="bulk-category-title"
-      onClick={onClose}
+      onClick={requestClose}
       style={{
         ...FULL_VIEWPORT_FIXED, background: 'rgba(0,0,0,0.45)',
         zIndex: 'var(--z-modal, 1000)' as unknown as number,
@@ -124,7 +128,7 @@ export default function BulkCategoryModal({ target, items, metaOptions, customMe
           <div id="bulk-category-title" style={{ fontWeight: 800 }}>
             {target === 'tours' ? t('adminDash.bulkTourCategoryTitle', { count: total }) : t('adminDash.bulkCategoryTitle', { count: total })}
           </div>
-          <button style={{ marginLeft: 'auto' }} onClick={onClose}>{t('adminDash.close')}</button>
+          <button style={{ marginLeft: 'auto' }} disabled={busy} onClick={onClose}>{t('adminDash.close')}</button>
         </div>
         {target === 'tours' && (
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>{t('adminDash.bulkTourCategoryHelp')}</div>
@@ -162,7 +166,7 @@ export default function BulkCategoryModal({ target, items, metaOptions, customMe
         </LockFieldset>
 
         <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
-          <Button size="sm" variant="secondary" onClick={onClose}>{t('adminDash.close')}</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={onClose}>{t('adminDash.close')}</Button>
           <Button
             size="sm"
             variant={mode === 'remove' ? 'danger' : 'primary'}
