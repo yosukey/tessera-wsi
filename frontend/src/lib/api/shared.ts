@@ -284,10 +284,7 @@ export function isStaffTokenRejection(detail: string): boolean {
  */
 export function staffTokenRejected(): UnauthorizedError {
   if (typeof window !== 'undefined' && /^\/admin\/.+/.test(window.location.pathname)) {
-    try {
-      sessionStorage.removeItem(STORAGE_KEYS.adminToken)
-      localStorage.removeItem(STORAGE_KEYS.adminToken)
-    } catch { /* storage unavailable */ }
+    forgetStaffToken()
     // Once per page load - a screen firing several requests at once gets
     // several 401s - and replace() so Back does not return to the dead page
     // only to be sent here again.
@@ -301,6 +298,24 @@ export function staffTokenRejected(): UnauthorizedError {
     }
   }
   return new UnauthorizedError(401)
+}
+
+function forgetStaffToken() {
+  try {
+    sessionStorage.removeItem(STORAGE_KEYS.adminToken)
+    localStorage.removeItem(STORAGE_KEYS.adminToken)
+  } catch { /* storage unavailable */ }
+}
+
+/**
+ * The error for a 401 / 403 answer to a request whose caller leaves the page
+ * itself (through the router) once the session or the role is gone. Like
+ * staffTokenRejected it forgets a rejected staff token: left behind, the
+ * public pages would go on treating this tab as a signed-in member's.
+ */
+export async function accessLostError(r: Response): Promise<UnauthorizedError> {
+  if (r.status === 401 && isStaffTokenRejection(await parseApiError(r, ''))) forgetStaffToken()
+  return new UnauthorizedError(r.status)
 }
 
 /** Test hook: forget that a login redirect already started. */

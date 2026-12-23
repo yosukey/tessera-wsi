@@ -47,6 +47,9 @@ export const UPLOAD_LIMITS = {
 
 export const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/
 
+// Mirrors MIN_PASSWORD_LEN in services/app/wsi_app/auth.py.
+export const MIN_PASSWORD_LEN = 8
+
 // 6-digit hex color (with leading #). Mirrors the server's
 // _HEX_COLOR_RE in admin_settings.py so client-side validation agrees
 // with what _normalize_title_color will accept.
@@ -72,7 +75,7 @@ export type MetadataBaseline = { fields: Record<string, string>; attrs: AttrMap 
 
 // Length in characters (code points), as the server's len() counts — not
 // UTF-16 units, which count an emoji or a rare kanji twice.
-function charCount(s: string): number {
+export function charCount(s: string): number {
   return [...s].length
 }
 

@@ -21,6 +21,12 @@ export type PageQuery = { limit: number; offset: number; max_id?: number }
 // `filtersKey` identifies the applied filters (a change starts over at page 1
 // on a fresh snapshot); `fetchPage` is read through a ref, so it may be a new
 // closure on every render.
+//
+// `offset` is that of the rows on screen: it follows once a requested page has
+// loaded, so a page that fails to load leaves the current one, its number and
+// its snapshot in place, and turning the page again retries it. Rows never
+// outlive their filters: when the first page under new ones fails, the list
+// is empty.
 export function usePagedReport<T, R extends PagedReportResponse<T>>(
   fetchPage: (q: PageQuery, signal: AbortSignal) => Promise<R>,
   filtersKey: string,
@@ -29,11 +35,15 @@ export function usePagedReport<T, R extends PagedReportResponse<T>>(
 ) {
   const [items, setItems] = useState<T[]>([])
   const [response, setResponse] = useState<R | null>(null)
-  const [offset, setOffset] = useState(0)
+  // The page asked for, and the one on screen.
+  const [wantedOffset, setWantedOffset] = useState(0)
+  const [offset, setLoadedOffset] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const snapshotRef = useRef<number | null>(null)
+  // What the rows on screen were read with; null while there are none.
+  const loadedRef = useRef<{ filtersKey: string; snapshot: number } | null>(null)
   const ctrlRef = useRef<AbortController | null>(null)
   const fetchRef = useRef(fetchPage)
   fetchRef.current = fetchPage
@@ -50,7 +60,7 @@ export function usePagedReport<T, R extends PagedReportResponse<T>>(
   if (lastFiltersKey !== filtersKey) {
     setLastFiltersKey(filtersKey)
     snapshotRef.current = null
-    if (offset !== 0) setOffset(0)
+    if (wantedOffset !== 0) setWantedOffset(0)
   }
 
   useEffect(() => {
@@ -58,7 +68,7 @@ export function usePagedReport<T, R extends PagedReportResponse<T>>(
     ctrlRef.current = ctrl
     setLoading(true)
     setError('')
-    const q: PageQuery = { limit: pageSize, offset }
+    const q: PageQuery = { limit: pageSize, offset: wantedOffset }
     if (snapshotRef.current !== null) q.max_id = snapshotRef.current
     fetchRef.current(q, ctrl.signal)
       .then(res => {
@@ -68,15 +78,26 @@ export function usePagedReport<T, R extends PagedReportResponse<T>>(
         // rows, or a clear) would otherwise show "nothing here" with the
         // pager hidden and no way back: step to the last page that exists
         // (the first, when nothing is left at all).
-        if (res.items.length === 0 && offset > 0) {
-          setOffset(res.total > 0 ? Math.floor((res.total - 1) / pageSize) * pageSize : 0)
+        if (res.items.length === 0 && wantedOffset > 0) {
+          setWantedOffset(res.total > 0 ? Math.floor((res.total - 1) / pageSize) * pageSize : 0)
           return
         }
+        loadedRef.current = { filtersKey, snapshot: res.snapshot_id }
+        setLoadedOffset(wantedOffset)
         setItems(res.items)
         setResponse(res)
       })
       .catch(err => {
-        if (!isAbortError(err)) setError(onErrorRef.current(err))
+        if (ctrl.signal.aborted || isAbortError(err)) return
+        setError(onErrorRef.current(err))
+        if (loadedRef.current?.filtersKey === filtersKey) {
+          snapshotRef.current = loadedRef.current.snapshot
+        } else {
+          loadedRef.current = null
+          setLoadedOffset(0)
+          setItems([])
+          setResponse(null)
+        }
       })
       .finally(() => {
         // Only the live request may clear the spinner. A superseded request
@@ -87,7 +108,13 @@ export function usePagedReport<T, R extends PagedReportResponse<T>>(
         if (!ctrl.signal.aborted) setLoading(false)
       })
     return () => ctrl.abort()
-  }, [offset, filtersKey, reloadKey, pageSize])
+  }, [wantedOffset, filtersKey, reloadKey, pageSize])
+
+  // Always a new request: the page asked for may be the one that just failed.
+  const setOffset = useCallback((next: number) => {
+    setWantedOffset(next)
+    setReloadKey(k => k + 1)
+  }, [])
 
   // Start over from page 1 on a fresh snapshot (the Refresh button, the
   // "new entries" banner, after a clear).
@@ -97,8 +124,7 @@ export function usePagedReport<T, R extends PagedReportResponse<T>>(
     ctrlRef.current?.abort()
     snapshotRef.current = null
     setOffset(0)
-    setReloadKey(k => k + 1)
-  }, [])
+  }, [setOffset])
 
   return {
     items,
@@ -146,6 +172,7 @@ export function useCsvExport(onError: (err: unknown) => string) {
   }, [onError])
 
   const cancel = useCallback(() => { ctrlRef.current?.abort() }, [])
+  const clearError = useCallback(() => setError(''), [])
 
-  return { exporting, received, error, start, cancel }
+  return { exporting, received, error, start, cancel, clearError }
 }

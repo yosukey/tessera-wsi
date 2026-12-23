@@ -5,6 +5,7 @@ import { Badge, Button, FormField, Input, LockFieldset, Notice, Panel } from '..
 import { logger } from '../lib/logger'
 import { useI18n } from '../lib/i18n'
 import { apiErrorMessage, localizedErrorDetail, withErrorDetail } from '../lib/admin/apiError'
+import { MIN_PASSWORD_LEN } from '../lib/admin/validation'
 import LanguageSwitcher from '../components/LanguageSwitcher'
 import AdminUsersSection from '../components/admin/AdminUsersSection'
 import AccountMfaSection from '../components/admin/AccountMfaSection'
@@ -18,6 +19,7 @@ export default function AdminAccount() {
   // user-management panels are missing (a sign-in that is no longer valid
   // goes to the login page instead). Worded at render, in the language shown.
   const [meLoadError, setMeLoadError] = useState<unknown>(null)
+  const [meReloadKey, setMeReloadKey] = useState(0)
 
   const [username, setUsername] = useState('')
   const [usernameCurrentPw, setUsernameCurrentPw] = useState('')
@@ -43,6 +45,7 @@ export default function AdminAccount() {
 
   useEffect(() => {
     const ctrl = new AbortController()
+    setMeLoadError(null)
     adminMe({ signal: ctrl.signal })
       .then(u => {
         setMe(u)
@@ -63,7 +66,8 @@ export default function AdminAccount() {
         setMeLoadError(err)
       })
     return () => ctrl.abort()
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meReloadKey])
 
   async function onUpdateUsername(e: React.FormEvent) {
     e.preventDefault()
@@ -100,7 +104,7 @@ export default function AdminAccount() {
     if (!pwCurrent) {
       setPwMsg(t('admin.passwordRequired')); setPwError(true); return
     }
-    if (pwNew.length < 8) {
+    if (pwNew.length < MIN_PASSWORD_LEN) {
       setPwMsg(t('admin.passwordTooShort')); setPwError(true); return
     }
     if (pwNew !== pwConfirm) {
@@ -291,7 +295,10 @@ export default function AdminAccount() {
             <Panel padding="lg">
               <Notice error>
                 <div>{withErrorDetail(t('admin.accountLoadFailed'), localizedErrorDetail(meLoadError, t))}</div>
-                <div>{t('admin.accountLoadFailedEffect')} {t('common.reloadPageToRetry')}</div>
+                <div>{t('admin.accountLoadFailedEffect')}</div>
+                <Button size="sm" variant="secondary" style={{ marginTop: 'var(--space-2)' }} onClick={() => setMeReloadKey((k) => k + 1)}>
+                  {t('adminDash.retry')}
+                </Button>
               </Notice>
             </Panel>
           )}

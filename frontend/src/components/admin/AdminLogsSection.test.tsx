@@ -109,6 +109,18 @@ describe('list errors', () => {
     api.adminGetErrorLogs.mockRejectedValue(new Error('logs failed (HTTP 502)'))
     mount(<AdminLogsSection />)
     expect(await screen.findByText('Failed to load logs.')).toBeTruthy()
+    // Not "no entries" as well: nothing is known about them.
+    expect(screen.queryByText('No log entries match.')).toBeNull()
+  })
+
+  it("drops a failed export's message once other filters are applied", async () => {
+    api.adminGetErrorLogs.mockResolvedValue(logsPage([logItem(1)]))
+    api.adminDownloadErrorLogsCsv.mockRejectedValue(new RateLimitError())
+    mount(<AdminLogsSection />)
+    fireEvent.click(await screen.findByRole('button', { name: /CSV/ }))
+    expect(await screen.findByText(/Too many requests/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(screen.queryByText(/Too many requests/i)).toBeNull())
   })
 })
 

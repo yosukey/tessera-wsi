@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
@@ -13,7 +13,7 @@ vi.mock('../../lib/api', async () => {
 })
 
 import { I18nProvider } from '../../lib/i18n'
-import type { AdminSyncSessionInfo } from '../../lib/api'
+import { RateLimitError, UnauthorizedError, type AdminSyncSessionInfo } from '../../lib/api'
 import AdminSyncSessionsSection from './AdminSyncSessionsSection'
 
 afterEach(() => {
@@ -40,5 +40,34 @@ describe('AdminSyncSessionsSection', () => {
     fireEvent.click(ends[0])
     await waitFor(() => expect(ends.every((b) => b.disabled)).toBe(true))
     expect(api.endSyncSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops refreshing on its own once access is refused, and starts again after a refresh that works', async () => {
+    vi.useFakeTimers()
+    try {
+      api.adminListAllSyncSessions.mockRejectedValue(new UnauthorizedError(403))
+      render(<I18nProvider><AdminSyncSessionsSection /></I18nProvider>)
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(api.adminListAllSyncSessions).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(api.adminListAllSyncSessions).toHaveBeenCalledTimes(1)
+      api.adminListAllSyncSessions.mockResolvedValue([session('s-1', 'Liver')])
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.getByText('Liver')).toBeTruthy()
+      await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
+      expect(api.adminListAllSyncSessions).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says why a session could not be ended', async () => {
+    api.adminListAllSyncSessions.mockResolvedValue([session('s-1', 'Liver')])
+    api.endSyncSession.mockRejectedValue(new RateLimitError())
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<I18nProvider><AdminSyncSessionsSection /></I18nProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'End' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Too many requests/i)
   })
 })

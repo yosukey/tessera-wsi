@@ -1,7 +1,7 @@
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { STORAGE_KEYS } from '../storageKeys'
 import {
-  UnauthorizedError,
+  accessLostError,
   adminFetch,
   adminGet,
   adminSend,
@@ -294,7 +294,7 @@ export async function adminMe(opts: { signal?: AbortSignal } = {}): Promise<Admi
   // one call — an nginx 429 (the dashboard fires four requests on mount into a
   // 120r/m burst=40 limit), a momentary 500, a network blip — losing whatever
   // context they had open.
-  if (r.status === 401 || r.status === 403) throw new UnauthorizedError(r.status)
+  if (r.status === 401 || r.status === 403) throw await accessLostError(r)
   if (!r.ok) await throwApi(r, 'me failed')
   return r.json() as Promise<AdminMe>
 }

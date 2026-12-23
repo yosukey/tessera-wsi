@@ -1,7 +1,7 @@
 // Admin Performance page API client (/api/admin/perf/*). See
 // services/app/wsi_app/routers/admin_perf.py and perf_bench.py for the
 // server side of every shape below.
-import { UnauthorizedError, adminFetch, adminGet, adminSend, authHeaders, downloadAttachment, throwApi } from './shared'
+import { accessLostError, adminFetch, adminGet, adminSend, authHeaders, downloadAttachment, throwApi } from './shared'
 
 // Millisecond sample summary (perf_bench.stats_ms / perfStats on the client).
 export type PerfStats = {
@@ -339,7 +339,7 @@ export async function adminPerfGetRun(id: number, opts: { signal?: AbortSignal }
   })
   // A lost session or role is final for the page's poll loop, so it gets
   // its own error type instead of the generic message.
-  if (r.status === 401 || r.status === 403) throw new UnauthorizedError(r.status)
+  if (r.status === 401 || r.status === 403) throw await accessLostError(r)
   if (!r.ok) await throwApi(r, 'perf run failed')
   return r.json()
 }

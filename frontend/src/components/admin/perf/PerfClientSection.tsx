@@ -116,6 +116,7 @@ export default function PerfClientSection({
       // Past this point Cancel can no longer take the run back.
       setSaving(true)
       const { id } = await adminPerfSaveClientRun(result)
+      if (ctrl.signal.aborted) return // the page was left while it was saved
       onFinished(id)
     } catch (err) {
       // Only errors with a message of their own are shown as such; the rest

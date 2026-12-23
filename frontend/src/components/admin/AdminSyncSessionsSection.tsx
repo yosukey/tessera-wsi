@@ -18,6 +18,8 @@ import {
   isUnauthorizedError,
 } from '../../lib/api'
 import { formatElapsed } from '../../lib/elapsed'
+import { apiErrorMessageOr } from '../../lib/admin/apiError'
+import { roleLabel } from '../../lib/admin/permissions'
 import { useI18n } from '../../lib/i18n'
 
 const TABLE_STYLE: React.CSSProperties = { width: '100%', borderCollapse: 'collapse', fontSize: 12 }
@@ -52,6 +54,9 @@ export default function AdminSyncSessionsSection() {
   const { t } = useI18n()
   const [sessions, setSessions] = useState<AdminSyncSessionInfo[] | null>(null)
   const [loadError, setLoadError] = useState<'auth' | 'failed' | null>(null)
+  // The login (or the role) is gone: every further refresh would be refused
+  // the same way, so the timer stops. The Refresh button still asks again.
+  const [accessLost, setAccessLost] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   // Per-session id currently being ended, so its row's button shows a pending
   // label and can't be double-clicked into a second DELETE.
@@ -79,11 +84,15 @@ export default function AdminSyncSessionsSection() {
         // Defensive: backend already sorts newest-first, but a client-side sort
         // keeps the order stable even if that ever changes.
         setSessions([...list].sort((a, b) => b.created_at - a.created_at))
+        setAccessLost(false)
       })
       .catch((err) => {
         if (isAbortError(err) || !mountedRef.current || seq !== loadSeqRef.current) return
         // Drop a list that can no longer be vouched for once the login is gone.
-        if (isUnauthorizedError(err)) setSessions(null)
+        if (isUnauthorizedError(err)) {
+          setSessions(null)
+          setAccessLost(true)
+        }
         setLoadError(isUnauthorizedError(err) ? 'auth' : 'failed')
       })
       .finally(() => {
@@ -96,14 +105,18 @@ export default function AdminSyncSessionsSection() {
   useEffect(() => {
     mountedRef.current = true
     load()
-    const refresh = setInterval(load, REFRESH_INTERVAL_MS)
     const tick = setInterval(() => setNowMs(Date.now()), 1000)
     return () => {
       mountedRef.current = false
-      clearInterval(refresh)
       clearInterval(tick)
     }
   }, [load])
+
+  useEffect(() => {
+    if (accessLost) return
+    const refresh = setInterval(load, REFRESH_INTERVAL_MS)
+    return () => clearInterval(refresh)
+  }, [load, accessLost])
 
   const onEnd = useCallback(async (s: AdminSyncSessionInfo) => {
     if (endingId) return
@@ -125,8 +138,8 @@ export default function AdminSyncSessionsSection() {
         // sequence (retiring that response) and reconciles against the truth.
         load()
       }
-    } catch {
-      if (mountedRef.current) setEndError(t('adminSync.endFailed'))
+    } catch (err) {
+      if (mountedRef.current) setEndError(apiErrorMessageOr(err, t, 'adminSync.endFailed'))
     } finally {
       if (mountedRef.current) setEndingId(null)
     }
@@ -198,7 +211,7 @@ export default function AdminSyncSessionsSection() {
                             {s.owner_username}
                             {s.owner_role && (
                               <span style={{ marginLeft: 4, fontSize: 10, opacity: 0.55 }}>
-                                ({s.owner_role})
+                                ({roleLabel(t, s.owner_role)})
                               </span>
                             )}
                           </>

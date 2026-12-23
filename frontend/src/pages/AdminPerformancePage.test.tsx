@@ -68,15 +68,13 @@ afterEach(() => {
 })
 
 describe('AdminPerformancePage loading', () => {
-  it('keeps a failed permission check on screen, with a retry, whatever else loads', async () => {
+  it('loads nothing before the access check has passed, and offers a retry when it fails', async () => {
     api.adminMe.mockRejectedValueOnce(new RateLimitError()).mockResolvedValue(admin)
     mount()
     expect(await screen.findByText('Could not check your access to this page.')).toBeTruthy()
-    // The history loading fine afterwards must not hide it.
-    await waitFor(() => expect(api.adminPerfListRuns).toHaveBeenCalled())
-    await act(async () => {})
-    expect(screen.getByText('Could not check your access to this page.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Run server test' })).toBeNull()
+    expect(api.adminPerfListRuns).not.toHaveBeenCalled()
+    expect(api.adminListSlides).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('button', { name: 'Run server test' })).toBeTruthy()
     expect(screen.queryByText('Could not check your access to this page.')).toBeNull()
@@ -128,6 +126,14 @@ describe('AdminPerformancePage run detail', () => {
     expect(api.adminPerfGetRun.mock.calls.map((c) => c[0])).toEqual([3, 3])
     expect(api.adminPerfListRuns.mock.calls.length).toBe(lists)
     expect(screen.queryByText('Failed to load measurement #3.')).toBeNull()
+  })
+
+  it.each([[401, 'LOGIN-PAGE'], [403, 'DASHBOARD-PAGE']])('leaves the page when opening a run answers %i', async (status, where) => {
+    api.adminPerfListRuns.mockResolvedValue({ runs: [summary(3)], running_id: null })
+    api.adminPerfGetRun.mockRejectedValue(new UnauthorizedError(status))
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'View run #3' }))
+    expect(await screen.findByText(where)).toBeTruthy()
   })
 
   it('says a polled run vanished even after the history refresh that follows', async () => {
@@ -331,6 +337,21 @@ describe('AdminPerformancePage export', () => {
     expect(await screen.findByText('Server test #4')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Cancel the export of run #4' })).toBeNull()
     expect(signal!.aborted).toBe(false)
+  })
+
+  it('says so, naming the run, when an export fails after its panel was closed', async () => {
+    api.adminPerfListRuns.mockResolvedValue({ runs: [summary(3)], running_id: null })
+    api.adminPerfGetRun.mockResolvedValue(detail(3))
+    const download = deferred<void>()
+    api.adminPerfExport.mockReturnValue(download.promise)
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'View run #3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Export (JSON)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await act(async () => { download.reject(new RateLimitError()) })
+    expect(await screen.findByText(/^Run #3: .*Too many requests/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText(/^Run #3:/)).toBeNull()
   })
 
   it('names the export of a run not on screen, explains the disabled Export, and can cancel it', async () => {

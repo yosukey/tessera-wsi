@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react'
+import React from 'react'
 import { Link, useNavigate } from 'react-router'
-import { adminMe, clearAdminSession, isAbortError, isUnauthorizedError } from '../lib/api'
+import { clearAdminSession } from '../lib/api'
 import { Button } from '../components/ui'
-import { logger } from '../lib/logger'
 import { canViewServer } from '../lib/admin/permissions'
 import { useI18n } from '../lib/i18n'
+import { useStaffPageAccess } from '../hooks/useStaffPageAccess'
 import LanguageSwitcher from '../components/LanguageSwitcher'
+import AccessCheckStatus from '../components/admin/AccessCheckStatus'
 import AdminServerSection from '../components/admin/AdminServerSection'
 import AdminSyncSessionsSection from '../components/admin/AdminSyncSessionsSection'
 
@@ -14,32 +15,7 @@ export default function AdminServerPage() {
   const { t } = useI18n()
   // The sections (server details, the live-session list and its force-end
   // buttons) render only once /me has confirmed this role may see the page.
-  const [allowed, setAllowed] = useState(false)
-  const [meFailed, setMeFailed] = useState(false)
-  const [meReloadKey, setMeReloadKey] = useState(0)
-
-  useEffect(() => {
-    const ctrl = new AbortController()
-    setMeFailed(false)
-    adminMe({ signal: ctrl.signal })
-      // Both redirects replace this entry, as AdminDashboard's does.
-      .then((me) => {
-        if (canViewServer(me)) setAllowed(true)
-        else nav('/admin/dashboard', { replace: true })
-      })
-      .catch((err) => {
-        if (isAbortError(err)) return
-        // Only a genuine auth rejection returns to the login screen; a
-        // transient failure (429 / 500 / network blip) must not evict an admin
-        // holding a valid token. Mirrors AdminDashboard. The check can then be
-        // retried from here.
-        if (isUnauthorizedError(err)) { nav('/admin', { replace: true }); return }
-        logger.error('adminMe failed:', err)
-        setMeFailed(true)
-      })
-    return () => ctrl.abort()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meReloadKey])
+  const access = useStaffPageAccess(canViewServer)
 
   function onLogout() {
     if (!window.confirm(t('admin.logoutConfirm'))) return
@@ -90,18 +66,13 @@ export default function AdminServerPage() {
           <LanguageSwitcher />
           <Button size="sm" variant="ghost" onClick={onLogout}>{t('admin.logout')}</Button>
         </div>
-        {allowed ? (
+        {access.me ? (
           <>
             <AdminServerSection />
             <AdminSyncSessionsSection />
           </>
-        ) : meFailed ? (
-          <div role="alert" style={{ fontSize: 'var(--font-size-sm)', display: 'flex', alignItems: 'center', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
-            <span style={{ color: 'var(--color-danger-fg)' }}>{t('adminDash.accessCheckFailed')}</span>
-            <Button size="sm" variant="secondary" onClick={() => setMeReloadKey((k) => k + 1)}>{t('adminDash.retry')}</Button>
-          </div>
         ) : (
-          <div style={{ fontSize: 'var(--font-size-sm)', opacity: 0.6 }}>{t('adminDash.loading')}</div>
+          <AccessCheckStatus failed={access.failed} onRetry={access.retry} />
         )}
       </div>
     </div>

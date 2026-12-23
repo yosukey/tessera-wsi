@@ -141,12 +141,83 @@ describe('AdminUsersSection row actions', () => {
 describe('AdminUsersSection role permissions load', () => {
   it('says the permissions could not be loaded, rather than "Loading…" for ever', async () => {
     api.adminListUsers.mockResolvedValue([])
-    api.adminGetRolePermissions.mockRejectedValue(new Error('down'))
+    api.adminGetRolePermissions.mockRejectedValueOnce(new Error('down'))
     render(<I18nProvider><AdminUsersSection me={me(false)} /></I18nProvider>)
     const alert = await screen.findByText(/Failed to load the role permissions/)
-    expect(alert.closest('[role="alert"]')!.textContent).toContain('Reload the page to try again.')
     expect(screen.queryByText('Loading…')).toBeNull()
     // A raw (English) server text is not appended to the localized headline.
     expect(alert.textContent).toBe('Failed to load the role permissions')
+    api.adminGetRolePermissions.mockResolvedValue(noPerms)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(document.querySelectorAll('table input[type=checkbox]')).toHaveLength(4))
+  })
+})
+
+const noPerms = {
+  manager_can_view_analytics: false, manager_can_view_server: false,
+  instructor_can_view_analytics: false, instructor_can_view_server: false,
+}
+const user = (id: number, username: string, over: object = {}) =>
+  ({ id, username, role: 'admin', is_active: true, mfa_enabled: false, created_at: '2026-10-26T00:00:00+00:00', ...over })
+
+describe('AdminUsersSection user list', () => {
+  const show = (m: AdminMe = me(false)) => render(<I18nProvider><AdminUsersSection me={m} /></I18nProvider>)
+  const createUser = async (username: string, password: string) => {
+    const form = (await screen.findByRole('button', { name: 'Create user' })).closest('form')!
+    const [name, pw] = [...form.querySelectorAll('input')] as HTMLInputElement[]
+    fireEvent.change(name, { target: { value: username } })
+    fireEvent.change(pw, { target: { value: password } })
+    fireEvent.submit(form)
+  }
+
+  it('loads the whole list, not the new account alone, after a create with no list loaded', async () => {
+    api.adminGetRolePermissions.mockResolvedValue(noPerms)
+    api.adminListUsers.mockRejectedValueOnce(new Error('down'))
+    api.adminCreateUser.mockResolvedValue(user(3, 'carol'))
+    show()
+    await screen.findByRole('button', { name: 'Retry' })
+    api.adminListUsers.mockResolvedValue([user(1, 'admin'), user(2, 'bob'), user(3, 'carol')])
+    await createUser('carol', 'secret-pass')
+    expect(await screen.findByText('bob')).toBeTruthy()
+    expect(screen.getAllByText('carol')).toHaveLength(1)
+    // Three admins, so the new one is not taken for the last.
+    const deletes = screen.getAllByRole('button', { name: 'Delete' }) as HTMLButtonElement[]
+    expect(deletes.map((b) => b.disabled)).toEqual([true, false, false])
+  })
+
+  it('refuses a short password without asking the server', async () => {
+    api.adminGetRolePermissions.mockResolvedValue(noPerms)
+    api.adminListUsers.mockResolvedValue([user(1, 'admin')])
+    show()
+    await screen.findByText('admin')
+    await createUser('dave', 'short')
+    expect(await screen.findByText('The password must be at least 8 characters.')).toBeTruthy()
+    expect(api.adminCreateUser).not.toHaveBeenCalled()
+  })
+
+  it("follows the signed-in admin's new username", async () => {
+    api.adminGetRolePermissions.mockResolvedValue(noPerms)
+    api.adminListUsers.mockResolvedValue([user(1, 'admin'), user(2, 'bob')])
+    const { rerender } = show()
+    await screen.findByText('admin')
+    rerender(<I18nProvider><AdminUsersSection me={{ ...me(false), username: 'chief' }} /></I18nProvider>)
+    expect(await screen.findByText('chief')).toBeTruthy()
+    expect(screen.queryByText('admin')).toBeNull()
+  })
+
+  it('closes the two-factor reset form of a user that was deleted, and says why its own row cannot be disabled', async () => {
+    api.adminGetRolePermissions.mockResolvedValue(noPerms)
+    api.adminListUsers.mockResolvedValue([user(1, 'admin'), user(2, 'bob', { mfa_enabled: true })])
+    api.adminDeleteUser.mockResolvedValue(undefined)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset 2FA' }))
+    expect(screen.getByText('Reset two-factor authentication for "bob"')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Disable' })[0].title).toBe('Cannot disable yourself')
+    expect(screen.getAllByRole('button', { name: 'Delete' })[0].title).toBe('Cannot delete yourself')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1])
+    await waitFor(() => expect(screen.queryByText('bob')).toBeNull())
+    expect(screen.queryByText('Reset two-factor authentication for "bob"')).toBeNull()
+    confirmSpy.mockRestore()
   })
 })
