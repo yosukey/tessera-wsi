@@ -1184,6 +1184,12 @@ async def _log_unhandled_exception(request: Request, exc: Exception):
     return PlainTextResponse("Internal Server Error", status_code=500)
 
 
+# A path segment that is read as an integer (pydantic also takes a sign,
+# underscores, a zero fraction and spaces around it) of 19 digits or more, as
+# 2**63 has.
+_LONG_INT_RE = re.compile(r"\s*[+-]?[0-9_]{19,}(\.0*)?\s*")
+
+
 async def _handle_overflow_error(request: Request, exc: Exception):
     """Map an out-of-range integer to 422 rather than letting it 500.
 
@@ -1202,10 +1208,7 @@ async def _handle_overflow_error(request: Request, exc: Exception):
     that no row can have is the caller's, and only noted at info: a client
     repeating one must not push real entries out of ``error_logs``.
     """
-    # 2**63 has 19 digits.
-    id_in_path = any(
-        str(v).isdecimal() and len(str(v)) >= 19 for v in request.path_params.values()
-    )
+    id_in_path = any(_LONG_INT_RE.fullmatch(str(v)) for v in request.path_params.values())
     logging.getLogger("wsi_app.unhandled").log(
         logging.INFO if id_in_path else logging.WARNING,
         "integer out of range during %s %s: %s",
