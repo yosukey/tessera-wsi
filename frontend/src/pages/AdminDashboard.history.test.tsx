@@ -28,6 +28,7 @@ const api = vi.hoisted(() => ({
   adminGetStorage: vi.fn(),
   adminUploadSlide: vi.fn(),
   adminCreateTour: vi.fn(),
+  adminStartExport: vi.fn(),
   adminStageSlideImport: vi.fn(),
   pollTransferJob: vi.fn(),
 }))
@@ -49,10 +50,12 @@ vi.mock('../components/admin/SlideList', () => ({
   default: (p: {
     onLinkClick: (e: React.MouseEvent<HTMLAnchorElement>, to: string) => void
     onCreateTour: (slideId: number) => void
+    onToggleSelect: (slideId: number) => void
   }) => (
     <div>
       <a href="/admin/tours/10" onClick={(e) => p.onLinkClick(e, '/admin/tours/10')}>Edit tour</a>
       <button type="button" onClick={() => p.onCreateTour(1)}>New Tour</button>
+      <button type="button" onClick={() => p.onToggleSelect(1)}>select slide</button>
     </div>
   ),
 }))
@@ -72,6 +75,7 @@ vi.mock('../components/admin/UrlShareControl', () => ({ default: () => null }))
 import { I18nProvider } from '../lib/i18n'
 import { UnauthorizedError } from '../lib/api'
 import type { AuthSettings, NetworkSettings } from '../lib/api'
+import { STORAGE_KEYS } from '../lib/storageKeys'
 import AdminDashboard from './AdminDashboard'
 
 const NET: NetworkSettings = {
@@ -130,6 +134,7 @@ beforeEach(() => {
   // The bundle's staging job: still running.
   api.pollTransferJob.mockReturnValue(new Promise(() => {}))
   sessionStorage.clear()
+  sessionStorage.setItem(STORAGE_KEYS.adminToken, 'tok')
   // The page the admin came from, then the dashboard itself.
   window.history.replaceState(null, '', '/admin/prev')
   window.history.pushState(null, '', '/admin/dashboard')
@@ -410,6 +415,92 @@ describe('AdminDashboard: a rejected login', () => {
     await goBack()
     expect(await screen.findByText('PREV-PAGE')).toBeTruthy()
     expect(window.location.pathname).toBe('/admin/prev')
+  })
+
+  it('goes straight to the login screen without a token, asking the server nothing', async () => {
+    sessionStorage.removeItem(STORAGE_KEYS.adminToken)
+    api.getRoleFromToken.mockReturnValue(null)
+    mount()
+    expect(await screen.findByText('LOGIN-PAGE')).toBeTruthy()
+    for (const load of [api.adminMe, api.adminListSlides, api.adminListAllTours, api.adminListMetadataOptions,
+      api.adminGetViewerSettings, api.staffGetViewerOverlayDefaults]) {
+      expect(load).not.toHaveBeenCalled()
+    }
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/prev'))
+  })
+})
+
+// Leaving the dashboard stops following a running export, so its bundle is
+// not downloaded when it is done.
+describe('AdminDashboard: leaving while a bulk export is running', () => {
+  async function startExport() {
+    api.adminListSlides.mockResolvedValue([{ id: 1, title: 'Liver', attributes: {} }])
+    api.adminStartExport.mockResolvedValue({ job_id: 'j1' })
+    mount()
+    fireEvent.click(await screen.findByText('select slide'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Export selected' }))
+    await waitFor(() => expect(onGuardEntry()).toBe(true))
+  }
+
+  it('asks before a link, Logout, a new tour and Back; declining stays', async () => {
+    const confirmSpy = vi.fn((q: string) => !/export is still running/.test(q))
+    vi.stubGlobal('confirm', confirmSpy)
+    const promptSpy = vi.fn()
+    vi.stubGlobal('prompt', promptSpy)
+    await startExport()
+    const asked = () => confirmSpy.mock.calls.filter(([q]) => /export is still running/.test(q)).length
+    fireEvent.click(screen.getByText('Account'))
+    expect(asked()).toBe(1)
+    fireEvent.click(tabButton('Logout'))
+    expect(asked()).toBe(2)
+    expect(api.clearAdminSession).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('New Tour'))
+    expect(asked()).toBe(3)
+    expect(promptSpy).not.toHaveBeenCalled()
+    await goBack()
+    await waitFor(() => expect(asked()).toBe(4))
+    await waitFor(() => expect(onGuardEntry()).toBe(true))
+    expect(window.location.pathname).toBe('/admin/dashboard')
+  })
+
+  it('a confirmed link asks once and leaves no extra Back press', async () => {
+    const confirmSpy = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirmSpy)
+    await startExport()
+    fireEvent.click(screen.getByText('Account'))
+    fireEvent.click(screen.getByText('Account'))
+    expect(await screen.findByText('ACCOUNT-PAGE')).toBeTruthy()
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/dashboard'))
+    expect(onGuardEntry()).toBe(false)
+  })
+
+  it('a tab switch does not ask, and Back still does', async () => {
+    const confirmSpy = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmSpy)
+    await startExport()
+    fireEvent.click(tabButton('Settings'))
+    expect(await screen.findByText('SETTINGS-SECTION')).toBeTruthy()
+    expect(confirmSpy).not.toHaveBeenCalled()
+    await goBack()
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onGuardEntry()).toBe(true))
+  })
+
+  it('asks nothing once the export is over', async () => {
+    const confirmSpy = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirmSpy)
+    let fail: (e: Error) => void = () => {}
+    api.pollTransferJob.mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    await startExport()
+    await waitFor(() => expect(api.pollTransferJob).toHaveBeenCalled())
+    await act(async () => fail(new Error('disk full')))
+    await screen.findByText(/The export failed/)
+    await goBack()
+    await waitFor(() => expect(window.location.pathname).toBe('/admin/prev'))
+    expect(confirmSpy).not.toHaveBeenCalled()
   })
 })
 

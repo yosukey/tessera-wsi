@@ -1354,6 +1354,7 @@ const ja: Translation = {
     'adminDash.tabTransfer': '取り込み / エクスポート',
     'adminDash.exportSelected': '選択項目をエクスポート',
     'adminDash.exportRunning': '選択したスライドをエクスポートしています…',
+    'adminDash.exportLeaveConfirm': 'スライドのエクスポートが実行中です。このページを離れてもエクスポートは続行されますが、バンドルの自動ダウンロードは行われません。完了後に「取り込み / エクスポート」タブのエクスポート履歴からダウンロードしてください。移動しますか？',
     'adminDash.exportFailed': 'エクスポートに失敗しました',
     'adminDash.deleteWhileExporting': 'エクスポート中のスライドは削除できません。エクスポートの完了をお待ちください。',
     'adminDash.exportPreparing': '準備中…',

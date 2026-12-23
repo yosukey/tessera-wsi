@@ -1356,6 +1356,7 @@ const en = {
     'adminDash.tabTransfer': 'Import / Export',
     'adminDash.exportSelected': 'Export selected',
     'adminDash.exportRunning': 'Exporting the selected slides…',
+    'adminDash.exportLeaveConfirm': 'The slide export is still running. Leaving this page does not stop it, but the bundle will not be downloaded automatically: once it is done, download it from the export history on the Import / Export tab. Leave anyway?',
     'adminDash.exportFailed': 'The export failed',
     'adminDash.deleteWhileExporting': 'A slide that is being exported cannot be deleted. Wait for the export to finish.',
     'adminDash.exportPreparing': 'Preparing…',

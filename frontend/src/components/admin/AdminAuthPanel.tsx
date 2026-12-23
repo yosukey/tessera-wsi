@@ -649,7 +649,7 @@ export default function AdminAuthPanel({ onDirtyChange }: {
               <select
                 value={authSettings.lan_direct_noauth_mode}
                 onChange={(e) => setAuthSettings((s) => s && { ...s, lan_direct_noauth_mode: e.target.value as AuthSettings['lan_direct_noauth_mode'] })}
-                style={{ fontSize: 12, width: 'fit-content' }}
+                style={{ fontSize: 12, width: '100%' }}
               >
                 <option value="off">{t('adminDash.authLanDirectNoauthOptOff')}</option>
                 <option value="ip">{t('adminDash.authLanDirectNoauthOptIp')}</option>

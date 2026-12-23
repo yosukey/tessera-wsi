@@ -197,6 +197,7 @@ function mount() {
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
+  sessionStorage.setItem(STORAGE_KEYS.adminToken, 'tok')
   sections.networkDirty = false
   sections.importSending = false
   // Like the real guard's exit with no history entry to step off: go at once.
@@ -375,6 +376,34 @@ describe('AdminDashboard bulk actions', () => {
     expect((screen.getByRole('checkbox', { name: /^Select all/ }) as HTMLInputElement).disabled).toBe(true)
     await act(async () => finish({ ok: true, results: [{ slide_id: 1, ok: true, is_published: true, cascaded_tours: 0, error: null }] }))
     await waitFor(() => expect(screen.getByText('select Liver').closest('[inert]')).toBeNull())
+  })
+
+  it('keeps to the slides it was started with when the search changes meanwhile', async () => {
+    const alertSpy = vi.fn()
+    vi.stubGlobal('alert', alertSpy)
+    let finish: (v: unknown) => void = () => {}
+    api.adminBulkPublishSlides.mockReturnValue(new Promise((r) => { finish = r }))
+    mount()
+    fireEvent.click(await screen.findByText('select Liver'))
+    fireEvent.click(screen.getByText('select Kidney'))
+    fireEvent.click(await screen.findByRole('button', { name: /^Publish$/ }))
+    const search = screen.getByPlaceholderText(/search/i)
+    fireEvent.change(search, { target: { value: 'lung' } })
+    await waitFor(() => expect(screen.queryByText('select Liver')).toBeNull())
+    api.adminListSlides.mockResolvedValue([{ ...SLIDES[0], is_published: true }, SLIDES[1], SLIDES[2]])
+    await act(async () => finish({ ok: true, results: [
+      { slide_id: 1, ok: true, is_published: true, cascaded_tours: 0, error: null },
+      { slide_id: 2, ok: false, is_published: false, cascaded_tours: 0, error: 'missing_fields' },
+    ] }))
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledTimes(1))
+    expect(api.adminBulkPublishSlides.mock.calls).toEqual([[[1, 2], true]])
+    fireEvent.change(search, { target: { value: '' } })
+    await screen.findByText('select Liver')
+    expect(screen.getByTestId('pub-1').textContent).toBe('true')
+    // Only the slide that was skipped is still selected.
+    api.adminBulkPublishSlides.mockResolvedValue({ ok: true, results: [] })
+    fireEvent.click(await screen.findByRole('button', { name: /^Publish$/ }))
+    await waitFor(() => expect(api.adminBulkPublishSlides).toHaveBeenLastCalledWith([2], true))
   })
 
   it('locks the slide list while a row creates a tour or deletes its slide', async () => {

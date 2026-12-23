@@ -26,6 +26,7 @@ import {
   adminGetViewerSettings,
   adminListMetadataOptions,
   getRoleFromToken,
+  getToken,
   isAbortError,
   isUnauthorizedError,
   staffGetViewerOverlayDefaults,
@@ -344,6 +345,9 @@ export default function AdminDashboard() {
   }
 
   useEffect(() => {
+    // Signed out (the address opened in a new tab, say): every request below
+    // would only be refused.
+    if (!getToken()) { nav('/admin', { replace: true }); return }
     const ctrl = new AbortController()
     let meRetry: ReturnType<typeof setTimeout> | undefined
     const loadMe = (attempt: number) => {
@@ -839,10 +843,17 @@ export default function AdminDashboard() {
   // section: AdminNetworkAuthSection silently drops its in-progress IP-rule /
   // auth / LDAP changes, AdminImportSection cancels a bundle upload whose body
   // is still being sent. All but the tab switch also drop the edits held here
-  // (heldEditsDirty). Each exit asks first while something is at stake.
+  // (heldEditsDirty) and stop following a bulk export: it carries on server
+  // side, but its bundle is then only in the export history, not downloaded.
+  // Each exit asks first while something is at stake.
   // Returns whether to go ahead. (The sections guard reload / tab close and
-  // browser Back themselves; the edits held here are guarded below.)
+  // browser Back themselves; what is held here is guarded below.)
   const heldEditsDirty = settingsDirty || displayDirty
+  // The bulk "Export selected" job (admin-only; see onBulkExport).
+  const bulkExport = useSlideExport()
+  // Set once the admin has agreed to leave a running export.
+  const [exportLeft, setExportLeft] = useState(false)
+  const exportFollowed = bulkExport.exporting && !exportLeft
   const mayLeave = (what: 'tab' | 'page'): boolean => {
     const questions = new Set<string>()
     if (activeTab === 'network' && networkDirty) questions.add(t('adminDash.unsavedChangesConfirm'))
@@ -850,6 +861,7 @@ export default function AdminDashboard() {
     if (activeTab === 'import' && importSending) questions.add(t('adminImport.uploadLeaveConfirm'))
     if (activeTab === 'backup' && backupBusy) questions.add(t('adminBackup.busyLeaveConfirm'))
     if (what === 'page' && heldEditsDirty) questions.add(t('adminDash.unsavedChangesConfirm'))
+    if (what === 'page' && exportFollowed) questions.add(t('adminDash.exportLeaveConfirm'))
     return [...questions].every((q) => window.confirm(q))
   }
   // mayLeave for an exit that follows at once: a second click on the way
@@ -863,6 +875,7 @@ export default function AdminDashboard() {
     if (what === 'page') {
       setSettingsDirty(false)
       setDisplayDirty(false)
+      setExportLeft(true)
     }
     return true
   }
@@ -875,8 +888,11 @@ export default function AdminDashboard() {
   // otherwise stay behind and cost Back an extra press from the next page.
   // Only one tab's section is mounted at a time.
   const leaveHeldEdits = useUnsavedNavigationGuard(heldEditsDirty, t('adminDash.unsavedChangesConfirm'))
+  useUnsavedNavigationGuard(exportFollowed, t('adminDash.exportLeaveConfirm'))
   const tabLeaveRef = useRef<((go: () => void) => void) | null>(null)
   const leavePage = (go: () => void) => (tabLeaveRef.current ?? leaveHeldEdits)(go)
+  // Not for an export: the browser's own question speaks of lost changes, and
+  // a reload loses none.
   useEffect(() => {
     if (!heldEditsDirty) return
     const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
@@ -887,8 +903,9 @@ export default function AdminDashboard() {
   const requestTabSwitch = (tab: SidebarTab) => {
     if (tab === activeTab) return
     if (!confirmLeave('tab')) return
-    // With edits still held here the guard's entry stays: it is theirs too.
-    if (heldEditsDirty) setSidebarTab(tab)
+    // With edits still held here, or an export followed, the guard's entry
+    // stays: it is theirs too.
+    if (heldEditsDirty || exportFollowed) setSidebarTab(tab)
     else leavePage(() => setSidebarTab(tab))
   }
 
@@ -935,10 +952,9 @@ export default function AdminDashboard() {
   const selectedVisibleIds = useMemo(() => selectedVisible.map(s => s.id), [selectedVisible])
   const allVisibleSelected = visibleSlides.length > 0 && selectedVisible.length === visibleSlides.length
 
-  // Bulk export (admin-only). Reuses the shared export driver. It outlives the
-  // selection it was started from, so a failure is shown above the
-  // bulk-action bars whatever is selected by then, until dismissed.
-  const bulkExport = useSlideExport()
+  // The bulk export outlives the selection it was started from, so a failure
+  // is shown above the bulk-action bars whatever is selected by then, until
+  // dismissed.
   const [bulkExportErr, setBulkExportErr] = useState('')
   // The slides being exported: deleting one would fail the whole export.
   const [exportingIds, setExportingIds] = useState<ReadonlySet<number>>(new Set())
