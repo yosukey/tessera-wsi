@@ -445,7 +445,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
                   value={sb.label}
                   onChange={(e) => update(slot, { label: e.target.value.slice(0, 128) })}
                   placeholder={t('adminDash.seasonalBg.labelPlaceholder')}
-                  style={{ flex: 1, fontSize: 12 }}
+                  style={{ flex: 1, minWidth: 0, fontSize: 12 }}
                 />
               </div>
 
@@ -564,7 +564,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
                 </div>
               )}
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {sb.has_image && sb.image_url ? (
                   <SlotPreview url={sb.image_url} />
                 ) : (
@@ -590,7 +590,7 @@ export default function AdminSeasonalBackgroundsSection({ onDirtyChange, leaveRe
                   accept=".png,.apng,.gif,image/png,image/gif"
                   onChange={(e) => onUpload(slot, e)}
                   disabled={waiting}
-                  style={{ fontSize: 11 }}
+                  style={{ fontSize: 11, maxWidth: '100%' }}
                 />
                 {sb.has_image && (
                   <button

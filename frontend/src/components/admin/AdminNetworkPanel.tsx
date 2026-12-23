@@ -158,7 +158,7 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
 
           {netSettings.ip_filter_enabled && (
             <>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 12 }}>
+              <label style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12, marginBottom: 12 }}>
                 <span style={{ color: 'var(--color-text-muted)', flexShrink: 0 }}>{t('adminDash.defaultUnmatched')}</span>
                 <select
                   value={netSettings.ip_filter_default}
@@ -368,7 +368,7 @@ export default function AdminNetworkPanel({ onDirtyChange }: {
               onChange={(e) => setNetSettings((s) => s && { ...s, ga_measurement_id: e.target.value.toUpperCase() })}
               placeholder={t('adminDash.gaPlaceholder')}
               maxLength={64}
-              style={{ fontFamily: 'monospace', fontSize: 13, width: 180 }}
+              style={{ fontFamily: 'monospace', fontSize: 13, width: '100%', maxWidth: 180, minWidth: 0 }}
             />
           </label>
           {netSettings.ga_measurement_id && !/^G-[A-Z0-9]{4,32}$/.test(netSettings.ga_measurement_id.trim()) && (

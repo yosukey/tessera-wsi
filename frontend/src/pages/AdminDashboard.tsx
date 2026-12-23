@@ -1299,8 +1299,9 @@ export default function AdminDashboard() {
         overflow: 'hidden',
       }}>
         <div style={{ padding: '16px 16px 0', flexShrink: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-            <div>
+          {/* In a narrow sidebar the second column goes below the first. */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+            <div style={{ flex: '1 1 110px', minWidth: 0 }}>
               <h2 style={{ margin: '0 0 4px' }}>{t('adminDash.title')}</h2>
               <div style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ opacity: 0.8 }}>{t('adminDash.loggedInAs', { username: me?.username || '' })}</span>
@@ -1370,7 +1371,7 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </div>
-            <div style={{ flexShrink: 0, marginTop: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
+            <div style={{ flexShrink: 0, maxWidth: '100%', marginTop: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
               <button
                 onClick={onLogout}
                 disabled={uploadRunning}
