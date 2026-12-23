@@ -49,7 +49,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import jobs as _jobs
 from .. import slide_transfer as _slide_transfer
-from ..admin_helpers import audit, error_detail
+from ..admin_helpers import DbId, audit, error_detail
 from ..auth import (
     bearer_token,
     create_export_download_token,
@@ -85,7 +85,7 @@ _RESTORE_PENDING_DETAIL = error_detail("adminDash.apiErr.transferRestorePending"
 
 
 class ExportRequest(BaseModel):
-    slide_ids: List[int]
+    slide_ids: List[DbId]
     note: str = Field("", max_length=500)
 
 

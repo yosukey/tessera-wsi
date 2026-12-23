@@ -1198,9 +1198,16 @@ async def _handle_overflow_error(request: Request, exc: Exception):
 
     Still logged (at warning, without a stack) so a genuine internal overflow
     — one not caused by caller input — remains visible on the admin log surface
-    instead of being silently reported as a client error.
+    instead of being silently reported as a client error. An id in the path
+    that no row can have is the caller's, and only noted at info: a client
+    repeating one must not push real entries out of ``error_logs``.
     """
-    logging.getLogger("wsi_app.unhandled").warning(
+    # 2**63 has 19 digits.
+    id_in_path = any(
+        str(v).isdecimal() and len(str(v)) >= 19 for v in request.path_params.values()
+    )
+    logging.getLogger("wsi_app.unhandled").log(
+        logging.INFO if id_in_path else logging.WARNING,
         "integer out of range during %s %s: %s",
         request.method, request.url.path, exc,
         extra={"request_path": request.url.path, "request_method": request.method},

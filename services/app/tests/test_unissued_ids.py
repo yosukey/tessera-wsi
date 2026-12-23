@@ -85,3 +85,11 @@ def test_bulk_id_beyond_the_database_range_is_refused(
     assert r.status_code == 422, r.text
     # Refused with the request, not by a traceback per id.
     assert not [rec for rec in caplog.records if rec.name.startswith("wsi_app")]
+
+
+def test_export_of_an_id_beyond_the_database_range_is_refused(client, admin_headers, caplog):
+    with caplog.at_level("WARNING"):
+        r = client.post("/api/admin/slides/export", headers=admin_headers,
+                        json={"slide_ids": [TOO_LARGE]})
+    assert r.status_code == 422, r.text
+    assert not [rec for rec in caplog.records if rec.name.startswith("wsi_app")]

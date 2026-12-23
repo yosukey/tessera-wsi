@@ -1002,6 +1002,13 @@ _DEFAULT_LDAP_USER_FILTER = "(uid={username})"
 def _effective_ldap_user_filter(raw: Optional[str]) -> str:
     return raw or _DEFAULT_LDAP_USER_FILTER
 
+
+def _ldap_filter_names_the_user(s: AuthSettings) -> bool:
+    """Without the placeholder every sign-in would look up the same entry, so
+    app_auth.verify_ldap refuses such a filter."""
+    return "{username}" in _effective_ldap_user_filter(s.ldap_user_filter)
+
+
 # Leave-alone sentinel for the login-screen strings. FastAPI coerces an empty
 # form value to the Form() default, so an omitted field and an explicitly-empty
 # field are indistinguishable at the handler. A NUL-bearing default that no
@@ -1043,10 +1050,10 @@ def _auth_mode_readiness_warning(db: Session, s: AuthSettings) -> str:
     since the dashboard sign-in sits behind the gate too (only a dashboard
     session already open keeps working). So a *switch* to such a mode is
     refused outright (admin_update_auth_settings: basicNeedsUser,
-    ldapNeedsConfig, googleNeedsConfig); this warning fires for a database
-    already in that state (e.g. restored from a backup, or a partial edit
-    while in the mode), which must stay editable to be fixed. Returns "" when
-    the mode's prerequisites are satisfied.
+    ldapNeedsConfig, ldapFilterNoUsername, googleNeedsConfig); this warning
+    fires for a database already in that state (e.g. restored from a backup,
+    or a partial edit while in the mode), which must stay editable to be
+    fixed. Returns "" when the mode's prerequisites are satisfied.
     """
     mode = s.mode or "none"
     if mode == "basic":
@@ -1063,6 +1070,13 @@ def _auth_mode_readiness_warning(db: Session, s: AuthSettings) -> str:
                 "Auth mode set to 'ldap' but the LDAP server URI and/or user "
                 "base DN is not configured; nobody, staff included, can sign in "
                 "until it is. Fix it from this dashboard tab before closing it."
+            )
+        if not _ldap_filter_names_the_user(s):
+            return (
+                "Auth mode set to 'ldap' but the user search filter has no "
+                "{username} placeholder; nobody, staff included, can sign in "
+                "until it has one. Fix it from this dashboard tab before "
+                "closing it."
             )
     elif mode == "google_oauth":
         # Empty allow-lists (no domain and no individual address) are
@@ -1238,12 +1252,13 @@ def admin_update_auth_settings(
     if _parse_form_bool(clear_ldap_user_filter):
         s.ldap_user_filter = ""
     elif ldap_user_filter is not None:
-        new_filter = _clean_free_text(ldap_user_filter, max_len=512)
-        # Without the placeholder every sign-in would look up the same entry
-        # (app_auth.verify_ldap refuses such a filter).
-        if new_filter and "{username}" not in new_filter:
+        stored_filter = s.ldap_user_filter
+        s.ldap_user_filter = _clean_free_text(ldap_user_filter, max_len=512)
+        # Only a change is refused: the dashboard sends the stored filter back
+        # with every save, also in the modes that don't show it.
+        if s.ldap_user_filter != stored_filter and not _ldap_filter_names_the_user(s):
+            db.rollback()
             raise api_error(422, "adminDash.apiErr.ldapFilterNoUsername")
-        s.ldap_user_filter = new_filter
     if _parse_form_bool(clear_google_client_id):
         s.google_client_id = ""
     elif google_client_id is not None:
@@ -1399,11 +1414,14 @@ def admin_update_auth_settings(
     _new_mode = s.mode or "none"
     if _new_mode in ("ldap", "google_oauth") and (_prev_mode != _new_mode or _prev_ready) \
             and _auth_mode_readiness_warning(db, s):
+        if _new_mode == "google_oauth":
+            code = "adminDash.apiErr.googleNeedsConfig"
+        elif _ldap_filter_names_the_user(s):
+            code = "adminDash.apiErr.ldapNeedsConfig"
+        else:
+            code = "adminDash.apiErr.ldapFilterNoUsername"
         db.rollback()
-        raise api_error(
-            422,
-            "adminDash.apiErr.ldapNeedsConfig" if _new_mode == "ldap" else "adminDash.apiErr.googleNeedsConfig",
-        )
+        raise api_error(422, code)
 
     if (s.mode or "none") == "basic" and _prev_mode != "basic":
         # Close the TOCTOU of the basicNeedsUser check above: a concurrent

@@ -78,3 +78,26 @@ def test_in_range_step_order_still_accepted(client: TestClient, admin_headers, t
         },
     )
     assert r.status_code == 200, r.text
+
+
+def test_oversized_path_id_leaves_no_warning(client: TestClient, admin_headers, caplog):
+    """Warnings are kept in error_logs, whose rows are capped: a client
+    repeating one bad id would push the real ones out."""
+    with caplog.at_level("WARNING"):
+        r = client.get(f"/api/admin/slides/{_OVERSIZED}", headers=admin_headers)
+    assert r.status_code == 422, r.text
+    assert not [rec for rec in caplog.records if rec.name.startswith("wsi_app")]
+
+
+def test_oversized_number_elsewhere_is_still_warned_about(
+    client: TestClient, admin_headers, tour, caplog
+):
+    with caplog.at_level("WARNING"):
+        r = client.post(
+            f"/api/admin/tours/{tour.id}/steps",
+            headers=admin_headers,
+            data={"order": _OVERSIZED, "center_x": "0", "center_y": "0",
+                  "fov_um_w": "1", "fov_um_h": "1"},
+        )
+    assert r.status_code == 422, r.text
+    assert any("integer out of range" in rec.getMessage() for rec in caplog.records)
