@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from passlib.hash import pbkdf2_sha256
 from sqlalchemy import select
 
@@ -194,8 +195,18 @@ def test_no_padding_for_a_right_password_or_a_hash_at_the_current_cost(monkeypat
 
     assert auth.verify_password("right-password", _old_hash("right-password")) is True
     assert auth.verify_password("wrong-password", auth.hash_password("right-password")) is False
-    assert auth.verify_password("wrong-password", "not-a-hash") is False
     assert spent == []
+
+
+@pytest.mark.parametrize("stored", ["not-a-hash", "$pbkdf2-sha256$damaged"])
+def test_an_unreadable_hash_costs_as_much_as_a_wrong_password(monkeypatch, stored):
+    from wsi_app import auth
+
+    spent: list[int] = []
+    monkeypatch.setattr(auth, "_burn_rounds", spent.append)
+
+    assert auth.verify_password("any-password", stored) is False
+    assert spent == [auth.PASSWORD_HASH_ROUNDS]
 
 
 def test_padding_costs_what_the_missing_rounds_cost():
