@@ -169,12 +169,13 @@ def verify_password(pw: str, pw_hash: str) -> bool:
     by the missing rounds, so the failure takes as long as one for an unknown
     username (dummy_verify_password) or for an already-upgraded account.
     Without that, the response time alone would tell which usernames exist: ~20
-    ms against ~200 ms. A hash that cannot be read at all (a hand-edited
-    database) costs the same, for the same reason."""
+    ms against ~200 ms. For the same reason a check that cannot be made (a
+    hash damaged by a hand-edited database, a password longer than passlib
+    takes) costs exactly what it costs for an unknown username."""
     try:
         ok = pwd_context.verify(pw or "", pw_hash)
     except (UnknownHashError, ValueError):
-        _burn_rounds(_DUMMY_ROUNDS)
+        dummy_verify_password(pw)
         return False
     if not ok:
         rounds = hash_rounds(pw_hash)

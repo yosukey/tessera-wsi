@@ -198,15 +198,21 @@ def test_no_padding_for_a_right_password_or_a_hash_at_the_current_cost(monkeypat
     assert spent == []
 
 
-@pytest.mark.parametrize("stored", ["not-a-hash", "$pbkdf2-sha256$damaged"])
-def test_an_unreadable_hash_costs_as_much_as_a_wrong_password(monkeypatch, stored):
+@pytest.mark.parametrize("password, stored", [
+    ("any-password", "not-a-hash"),
+    ("any-password", "$pbkdf2-sha256$damaged"),
+    ("x" * 5000, None),  # over passlib's limit: refused before any hashing
+])
+def test_a_check_that_cannot_be_made_costs_what_an_unknown_username_does(monkeypatch, password, stored):
     from wsi_app import auth
 
-    spent: list[int] = []
-    monkeypatch.setattr(auth, "_burn_rounds", spent.append)
+    padded: list[int] = []
+    checked: list[str] = []
+    monkeypatch.setattr(auth, "_burn_rounds", padded.append)
+    monkeypatch.setattr(auth, "dummy_verify_password", checked.append)
 
-    assert auth.verify_password("any-password", stored) is False
-    assert spent == [auth.PASSWORD_HASH_ROUNDS]
+    assert auth.verify_password(password, stored or auth.hash_password("right-password")) is False
+    assert (checked, padded) == ([password], [])
 
 
 def test_padding_costs_what_the_missing_rounds_cost():
